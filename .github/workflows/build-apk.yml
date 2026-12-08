@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build Android APK
 
 on:
   push:
@@ -8,51 +8,46 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Xem cấu trúc repo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies and build web
         run: |
-          ls -la
-          find . -maxdepth 3 -name "pubspec.yaml"
+          if [ -f bun.lock ]; then
+            bun install --frozen-lockfile
+            bun run build
+          else
+            npm ci
+            npm run build
+          fi
+
+      - name: Sync Capacitor Android
+        run: |
+          if [ -f capacitor.config.ts ] || [ -f capacitor.config.json ]; then
+            npx cap sync android
+          fi
 
       - uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.24.0'
-          channel: 'stable'
-
-      - name: Flutter pub get
+      - name: Build Debug APK
         run: |
-          if [ -f "pubspec.yaml" ]; then
-            flutter pub get
-          elif [ -f "app/pubspec.yaml" ]; then
-            cd app && flutter pub get
-          elif [ -f "ViLuong-AIBUSINESS/pubspec.yaml" ]; then
-            cd ViLuong-AIBUSINESS && flutter pub get
-          else
-            echo "KHONG THAY pubspec.yaml"
-            exit 1
-          fi
-
-      - name: Flutter build apk
-        run: |
-          if [ -f "pubspec.yaml" ]; then
-            flutter build apk --debug
-          elif [ -f "app/pubspec.yaml" ]; then
-            cd app && flutter build apk --debug
-          elif [ -f "ViLuong-AIBUSINESS/pubspec.yaml" ]; then
-            cd ViLuong-AIBUSINESS && flutter build apk --debug
-          fi
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: |
-            build/app/outputs/flutter-apk/app-debug.apk
-            app/build/app/outputs/flutter-apk/app-debug.apk
-            ViLuong-AIBUSINESS/build/app/outputs/flutter-apk/app-debug.apk
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          
