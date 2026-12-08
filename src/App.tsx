@@ -376,61 +376,73 @@ export default function App() {
     bridge.setMonitoredPackages({ packages: pkgs }).catch(() => {});
   }, [apps]);
 
+  // Listen to native Android lockScreenWake and nativeNotification events (Zalo / Bank / SMS)
   useEffect(() => {
     const bridge = getBridge();
     if (!bridge?.addListener) return;
-    let wakeHandle: { remove: () => Promise<void> } | null = null;
-    let notifHandle: { remove: () => Promise<void> } | null = null;
+
     let lastNotifSig = '';
     let lastNotifTs = 0;
 
-    bridge
-      .addListener('lockScreenWake', (payload) => {
-        const locked = Boolean(payload?.isLocked || payload?.locked);
-        setIsScreenLocked(locked);
-        if (payload?.wakeWordDetected) {
-          const rem = typeof payload?.remainder === 'string' ? payload.remainder.trim() : '';
-          setWakeTestRemainder(rem || undefined);
-          setWakeTestSignal((v) => v + 1);
-        }
-      })
-      .then((h) => {
-        wakeHandle = h;
-      })
-      .catch(() => {});
-
-    bridge
-      .addListener('nativeNotification', (payload) => {
-        const packageName = String(payload?.packageName || '').trim();
-        const appName = String(payload?.appName || packageName || 'Thông báo').trim();
-        const sender = String(payload?.sender || 'Thông báo mới').trim();
-        const message = String(payload?.message || '').trim();
-        if (!packageName || !message) return;
-
-        const now = Date.now();
-        const sig = `${packageName}|${sender}|${message}`;
-        if (sig === lastNotifSig && now - lastNotifTs < 2500) return;
-        lastNotifSig = sig;
-        lastNotifTs = now;
-
-        handleIncomingNotification({
-          id: `notif-native-${now}`,
-          packageName,
-          appName,
-          sender,
-          message,
-          timestamp: new Date(now).toISOString(),
-          readAloud: true,
+    const wakeSub = (() => {
+      try {
+        return bridge.addListener('lockScreenWake', (payload) => {
+          const locked = Boolean(payload?.isLocked || payload?.locked);
+          setIsScreenLocked(locked);
+          if (payload?.wakeWordDetected) {
+            const rem = typeof payload?.remainder === 'string' ? payload.remainder.trim() : '';
+            setWakeTestRemainder(rem || undefined);
+            setWakeTestSignal((v) => v + 1);
+          }
         });
-      })
-      .then((h) => {
-        notifHandle = h;
-      })
-      .catch(() => {});
+      } catch {
+        return null;
+      }
+    })();
+
+    const notifSub = (() => {
+      try {
+        return bridge.addListener('nativeNotification', (payload) => {
+          const packageName = String(payload?.packageName || '').trim();
+          const appName = String(payload?.appName || packageName || 'Thông báo').trim();
+          const sender = String(payload?.sender || 'Thông báo mới').trim();
+          const message = String(payload?.message || '').trim();
+          if (!packageName || !message) return;
+
+          const now = Date.now();
+          const sig = `${packageName}|${sender}|${message}`;
+          if (sig === lastNotifSig && now - lastNotifTs < 2500) return;
+          lastNotifSig = sig;
+          lastNotifTs = now;
+
+          handleIncomingNotification({
+            id: `notif-native-${now}`,
+            packageName,
+            appName,
+            sender,
+            message,
+            timestamp: new Date(now).toISOString(),
+            readAloud: true,
+          });
+        });
+      } catch {
+        return null;
+      }
+    })();
 
     return () => {
-      wakeHandle?.remove().catch(() => {});
-      notifHandle?.remove().catch(() => {});
+      try {
+        const w = wakeSub as unknown as { remove?: () => void } | null;
+        w?.remove?.();
+      } catch {
+        // Ignore
+      }
+      try {
+        const n = notifSub as unknown as { remove?: () => void } | null;
+        n?.remove?.();
+      } catch {
+        // Ignore
+      }
     };
   }, []);
 
@@ -2746,5 +2758,5 @@ export default function App() {
       />
     </div>
   );
-        }
-        
+    }
+            
