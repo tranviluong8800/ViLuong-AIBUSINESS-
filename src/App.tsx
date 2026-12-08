@@ -352,7 +352,6 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Sync Lock-Screen Assistant config & listen to native Android lockScreenWake events
   useEffect(() => {
     const bridge = getBridge();
     if (!bridge) return;
@@ -370,7 +369,6 @@ export default function App() {
     settings.shakeAndPowerFallbackEnabled,
   ]);
 
-  // Sync monitored packages to Android NotificationReaderService
   useEffect(() => {
     const bridge = getBridge();
     if (!bridge?.setMonitoredPackages) return;
@@ -378,7 +376,6 @@ export default function App() {
     bridge.setMonitoredPackages({ packages: pkgs }).catch(() => {});
   }, [apps]);
 
-  // Listen to native Android lockScreenWake and nativeNotification events (Zalo / Bank / SMS)
   useEffect(() => {
     const bridge = getBridge();
     if (!bridge?.addListener) return;
@@ -437,7 +434,6 @@ export default function App() {
     };
   }, []);
 
-  // First-launch 3-step Lock-Screen permissions guide (after login prompt closes)
   useEffect(() => {
     if (settings.lockScreenPermissionsDone || loginRestoreModal) return;
     const t = window.setTimeout(() => {
@@ -579,7 +575,40 @@ export default function App() {
     }
   };
 
-  // Part 1.3: Monitor WiFi / Network Offline / Weak / Restored & Auto-Sync queued orders
+  const flushPendingCalendarReminders = async (
+    targetList?: CalendarReminderRecord[],
+    allowPatchExisting = false
+  ) => {
+    const token = getGoogleAccessToken();
+    setGoogleAccessReady(Boolean(token));
+    if (!token) return null;
+
+    const current = calendarRemindersRef.current;
+    const targets = (targetList || current).filter((r) =>
+      allowPatchExisting
+        ? r.syncStatus !== 'synced'
+        : !r.googleEventId && r.syncStatus !== 'synced'
+    );
+    if (targets.length === 0) return null;
+
+    const batch = await syncRemindersBatch(targets, current, { allowPatchExisting });
+    calendarRemindersRef.current = batch.updatedAll;
+    setCalendarReminders(batch.updatedAll);
+
+    if (batch.authRequired) {
+      setGoogleAccessReady(false);
+    }
+
+    if (batch.syncedCount > 0) {
+      const msg = `Đã đồng bộ ${batch.syncedCount} sự kiện lên Google Lịch: ${batch.syncedSummaries.join(', ')}.`;
+      setCalendarToast(msg);
+      window.setTimeout(() => {
+        setCalendarToast((cur) => (cur === msg ? null : cur));
+      }, 6500);
+    }
+    return batch;
+  };
+
   useEffect(() => {
     const evaluateNetwork = () => {
       const isOnline = navigator.onLine;
@@ -666,7 +695,6 @@ export default function App() {
     };
   }, [settings.assistantEnabled, settings.assistantVolume, settings.voicePersona]);
 
-  // Part 2: Habit Delivery Hour Reminder (e.g. 9h morning reminder when pending orders exist)
   useEffect(() => {
     if (habitDeliveryCheckedRef.current) return;
     if (!learnedHabits.topDeliveryHour) return;
@@ -701,7 +729,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [learnedHabits.topDeliveryHour, orders.length]);
 
-  // Part 1: First-Launch Google Sign-In Prompt + Auth State Listener
   useEffect(() => {
     const unsub = initGoogleAuth(
       (user, token) => {
@@ -789,7 +816,6 @@ export default function App() {
     }
   };
 
-  // Part 4: Daily 23:00 Automatic Backup Scheduler (zero trash files)
   useEffect(() => {
     if (settings.autoBackupEnabled === false) return;
     const checkSchedule = () => {
@@ -925,7 +951,6 @@ export default function App() {
     }
   };
 
-  // 24h Hourly Clock Announcement
   useEffect(() => {
     const id = window.setInterval(() => {
       if (!settings.assistantEnabled || settings.hourlyAnnouncementHours.length === 0) return;
@@ -969,9 +994,8 @@ export default function App() {
       speak(rainAlertMessage);
     }, ms);
     return () => window.clearInterval(id);
-  });
+  }, [settings.weatherAlertEnabled, rainAlertMessage, settings.weatherRepeatMinutes]);
 
-  // Morning Warranty Expiration Check
   useEffect(() => {
     if (warrantyCheckedTodayRef.current || !settings.calendarWarrantySync) return;
     warrantyCheckedTodayRef.current = true;
@@ -995,42 +1019,7 @@ export default function App() {
     }
   };
 
-  const flushPendingCalendarReminders = async (
-    targetList?: CalendarReminderRecord[],
-    allowPatchExisting = false
-  ) => {
-    const token = getGoogleAccessToken();
-    setGoogleAccessReady(Boolean(token));
-    if (!token) return null;
-
-    const current = calendarRemindersRef.current;
-    const targets = (targetList || current).filter((r) =>
-      allowPatchExisting
-        ? r.syncStatus !== 'synced'
-        : !r.googleEventId && r.syncStatus !== 'synced'
-    );
-    if (targets.length === 0) return null;
-
-    const batch = await syncRemindersBatch(targets, current, { allowPatchExisting });
-    calendarRemindersRef.current = batch.updatedAll;
-    setCalendarReminders(batch.updatedAll);
-
-    if (batch.authRequired) {
-      setGoogleAccessReady(false);
-    }
-
-    if (batch.syncedCount > 0) {
-      const msg = `Đã đồng bộ ${batch.syncedCount} sự kiện lên Google Lịch: ${batch.syncedSummaries.join(', ')}.`;
-      setCalendarToast(msg);
-      window.setTimeout(() => {
-        setCalendarToast((cur) => (cur === msg ? null : cur));
-      }, 6500);
-    }
-    return batch;
-  };
-
   const syncWarrantyIfConfigured = async (savedOrder: Order, isEdit = false) => {
-    // Always save delivery & conditional warranty reminders locally first
     const { allReminders, orderReminders } = upsertOrderCalendarReminders(
       savedOrder,
       calendarRemindersRef.current
@@ -1570,7 +1559,6 @@ export default function App() {
 
   return (
     <div className={`app-canvas theme-${settings.theme} pb-28 lg:pb-10`}>
-      {/* Liquid Glass Sticky Header */}
       <header className="sticky top-0 z-30 px-3 md:px-6 pt-safe">
         <div className="max-w-7xl mx-auto app-card px-4 md:px-5 h-16 flex items-center justify-between gap-4">
           <button
@@ -1595,7 +1583,6 @@ export default function App() {
             </span>
           </button>
 
-          {/* Desktop 7-Tab 3D Icon Nav */}
           <nav className="hidden lg:flex items-center gap-1.5 overflow-x-auto">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -1760,9 +1747,7 @@ export default function App() {
         )}
       </header>
 
-      {/* Main Content Container */}
       <main className="max-w-7xl mx-auto px-3 md:px-6 py-5 md:py-7">
-        {/* Part 2: Non-intrusive Top Customer Habit Suggestion */}
         {activeTab === 'overview' &&
           !dismissedTopCustomerTip &&
           learnedHabits.topCustomer && (
@@ -2154,7 +2139,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile / Tablet 7-Tab 3D Liquid Glass Bottom Bar */}
       <nav className="lg:hidden fixed bottom-2.5 left-2.5 right-2.5 z-30 app-card px-1.5 py-1.5 pb-safe">
         <div className="grid grid-cols-7 items-center">
           {tabs.map((tab) => {
@@ -2186,7 +2170,6 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Calendar Warranty & Delivery Toast */}
       {calendarToast && (
         <div className="fixed top-20 left-4 z-50 max-w-sm app-card p-3.5 space-y-2.5 shadow-2xl">
           <div className="flex items-center justify-between gap-2">
@@ -2232,7 +2215,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Explicit Confirmation Modal Before Updating Already-Synced Google Calendar Events */}
       {pendingCalendarPatchConfirm && pendingCalendarPatchConfirm.length > 0 && (
         <div className="fixed inset-0 z-[95] bg-slate-900/50 backdrop-blur-md flex items-end sm:items-center justify-center p-3 sm:p-5">
           <div className="app-card max-w-md w-full p-5 space-y-3.5 shadow-2xl">
@@ -2276,7 +2258,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Bank / Zalo Incoming Transfer Action Bubble (Part 2) */}
       {incomingTransferAlert && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-md flex items-end sm:items-center justify-center p-3 sm:p-5">
           <div className="app-card max-w-md w-full p-5 space-y-3.5 shadow-2xl">
@@ -2389,7 +2370,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Post-Save Order Read-Back Liquid Glass Card */}
       {postSaveReview && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-md flex items-end sm:items-center justify-center p-3 sm:p-5">
           <div className="app-card max-w-lg w-full p-5 space-y-4 shadow-2xl">
@@ -2504,7 +2484,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Global Spoken Error / Warning Liquid Glass Bubble (API Key, WiFi, Mic, Notif, Habit) */}
       {globalAlert && (
         <div className="fixed top-20 right-3 left-3 sm:left-auto sm:w-[400px] z-50">
           <div
@@ -2587,7 +2566,6 @@ export default function App() {
         </div>
       )}
 
-      {/* A4 Print Invoice Modal */}
       {previewOrder && (
         <InvoiceModal
           order={previewOrder}
@@ -2603,7 +2581,6 @@ export default function App() {
         />
       )}
 
-      {/* Part 1, 2 & 3: Google Sign-In Onboarding & Full Backup Restore Modal */}
       {loginRestoreModal && (
         <GoogleLoginRestoreModal
           initialStep={loginRestoreModal.step}
@@ -2631,7 +2608,6 @@ export default function App() {
         />
       )}
 
-      {/* Autoplay-Blocked Global Liquid Glass Bubble */}
       {voiceRuntime.speechBlocked && (
         <div className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md">
           <div className="app-card p-3.5 sm:p-4 bg-amber-400/30 border-2 border-amber-300/95 shadow-2xl backdrop-blur-xl flex flex-wrap items-center justify-between gap-2.5">
@@ -2665,7 +2641,6 @@ export default function App() {
         </div>
       )}
 
-      {/* 3-Step Lock Screen Assistant Permissions Wizard */}
       {showLockPermissionsModal && (
         <LockScreenPermissionsModal
           settings={settings}
@@ -2675,7 +2650,6 @@ export default function App() {
         />
       )}
 
-      {/* Biometric / PIN Lock-Screen Order Privacy Gate */}
       {showPinUnlockPrompt && (
         <div className="fixed inset-0 z-[80] bg-slate-950/75 backdrop-blur-xl flex items-center justify-center p-4">
           <form
@@ -2734,7 +2708,6 @@ export default function App() {
         </div>
       )}
 
-      {/* 3D Liquid Glass Draggable OK Trợ lý Floating Bubble & Rain Alert */}
       <FloatingAssistantBubble
         assistantEnabled={settings.assistantEnabled}
         backgroundEnabled={bgAssistantActive}
@@ -2773,4 +2746,5 @@ export default function App() {
       />
     </div>
   );
-}
+        }
+        
