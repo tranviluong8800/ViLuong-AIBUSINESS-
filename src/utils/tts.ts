@@ -1,748 +1,725 @@
-import { setGlobalSelfAudioState } from './assistantEngine';
-import { Order, VoicePersonaId } from '../types/app';
+import { Capacitor } from '@capacitor/core';
+import { VoicePersonaId } from '../types/app';
 
-export const TEST_VOICE_PHRASE =
-  'Anh nghe em nói không ạ? Em là trợ lý của anh Lương đây';
-const TEST_MP3_PATH = '/assets/voice-test.mp3';
-const FALLBACK_MP3_PATH = '/assets/voice-fallback.mp3';
-
-/**
- * Formats integer VND into natural spoken Vietnamese words:
- * 5000000 -> "5 triệu", 1500000 -> "1 triệu 500 ngàn", 500000 -> "500 ngàn".
- */
-export function formatVNMoneySpeech(amount: number): string {
-  const safe = Math.max(0, Math.round(Number(amount) || 0));
-  if (safe === 0) return '0 đồng';
-
-  if (safe >= 1000000) {
-    const millions = Math.floor(safe / 1000000);
-    const remThousands = Math.round((safe % 1000000) / 1000);
-    if (remThousands <= 0) {
-      return `${millions} triệu`;
-    }
-    return `${millions} triệu ${remThousands} ngàn`;
-  }
-
-  if (safe >= 1000) {
-    const thousands = Math.round(safe / 1000);
-    return `${thousands} ngàn`;
-  }
-
-  return `${safe} đồng`;
-}
-
-export function formatDateVietnameseSpeech(isoDate?: string): string {
-  if (!isoDate) return '';
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  if (isoDate === todayIso) return 'hôm nay';
-  if (isoDate === tomorrowIso) return 'ngày mai';
-
-  const parts = isoDate.split('-');
-  if (parts.length === 3) {
-    return `ngày ${Number(parts[2])} tháng ${Number(parts[1])} năm ${parts[0]}`;
-  }
-  return isoDate;
-}
-
-/**
- * Builds spoken summary for an order, strictly skipping any empty or 0 đ fields.
- */
-export function buildOrderReadBackSegments(order: Order): string[] {
-  const segments: string[] = [];
-
-  if (order.customerName?.trim()) {
-    const phonePart = order.phone?.trim() ? `, số điện thoại ${order.phone.trim()}` : '';
-    const addrPart = order.address?.trim() ? `, địa chỉ ${order.address.trim()}` : '';
-    segments.push(`Khách hàng: ${order.customerName.trim()}${phonePart}${addrPart}.`);
-  }
-
-  if (order.productName?.trim()) {
-    const warrantyPart = order.warranty?.trim() ? `, bảo hành ${order.warranty.trim()}` : '';
-    segments.push(`Máy: ${order.productName.trim()}${warrantyPart}.`);
-  }
-
-  if (order.totalPrice > 0) {
-    segments.push(`Tổng tiền máy: ${formatVNMoneySpeech(order.totalPrice)}.`);
-  }
-
-  if (order.shippingFee > 0) {
-    segments.push(`Phí vận chuyển: ${formatVNMoneySpeech(order.shippingFee)}.`);
-  }
-
-  const depAmt = order.paymentDeposit ? order.paymentDeposit.amount : order.depositAmount;
-  if (depAmt > 0) {
-    const isTransfer =
-      (order.paymentDeposit ? order.paymentDeposit.method : order.depositMethod) === 'transfer';
-    if (isTransfer) {
-      const bankName = order.paymentDeposit?.bankName || order.bankName || '';
-      const stk = order.paymentDeposit?.accountNumber || order.bankAccountNumber || '';
-      const owner = order.paymentDeposit?.accountName || order.bankAccountOwner || '';
-      const bankSuffix = [
-        bankName ? `ngân hàng ${bankName}` : '',
-        stk ? `số tài khoản ${stk}` : '',
-        owner ? `chủ tài khoản ${owner}` : '',
-      ]
-        .filter(Boolean)
-        .join(', ');
-      segments.push(
-        `Đã cọc: ${formatVNMoneySpeech(depAmt)}, bằng chuyển khoản${bankSuffix ? `, ${bankSuffix}` : ''}.`
-      );
-    } else {
-      segments.push(`Đã cọc: ${formatVNMoneySpeech(depAmt)}, bằng tiền mặt.`);
-    }
-  }
-
-  const remAmt = order.paymentRemaining ? order.paymentRemaining.amount : order.remainingAmount;
-  if (remAmt > 0) {
-    const remMethod = order.paymentRemaining ? order.paymentRemaining.method : order.remainingMethod;
-    if (remMethod === 'transfer') {
-      const bankName = order.paymentRemaining?.bankName || order.bankName || '';
-      const stk = order.paymentRemaining?.accountNumber || order.bankAccountNumber || '';
-      const bankSuffix = [bankName ? `ngân hàng ${bankName}` : '', stk ? `số tài khoản ${stk}` : '']
-        .filter(Boolean)
-        .join(', ');
-      segments.push(
-        `Còn lại: ${formatVNMoneySpeech(remAmt)}, thanh toán chuyển khoản${bankSuffix ? `, ${bankSuffix}` : ''}.`
-      );
-    } else if (remMethod === 'cod') {
-      segments.push(`Còn lại: ${formatVNMoneySpeech(remAmt)}, thu hộ COD.`);
-    } else {
-      segments.push(`Còn lại: ${formatVNMoneySpeech(remAmt)}, thanh toán tiền mặt.`);
-    }
-  }
-
-  if (order.deliveryDate?.trim()) {
-    segments.push(`Ngày giao máy: ${formatDateVietnameseSpeech(order.deliveryDate.trim())}.`);
-  }
-
-  return segments;
-}
-
-export interface VoicePersonaSpec {
+export interface VoiceOptionItem {
   id: VoicePersonaId;
   label: string;
+  shortLabel: string;
   description: string;
+  accentLabel: string;
+  lang: string;
+  fallbackLangs: string[];
   pitch: number;
   rate: number;
-  sizeLabel: string;
+  volumeScale: number;
+  sampleText: string;
+  orderSampleText: string;
+  notificationSampleText: string;
+  weatherSampleText: string;
+  preferredNameHints: string[];
+  badgeColor?: string;
 }
 
-export const VOICE_PERSONAS: VoicePersonaSpec[] = [
-  { id: 'gentle_girl', label: 'Cô gái dịu dàng', description: 'Nữ miền Nam ấm áp, dễ nghe', pitch: 1.08, rate: 1.0, sizeLabel: '14 MB' },
-  { id: 'northern_standard', label: 'Giọng miền Bắc', description: 'Phát thanh viên rõ ràng, chuẩn mực', pitch: 1.0, rate: 1.0, sizeLabel: '16 MB' },
-  { id: 'deep_male', label: 'Nam trầm ấm', description: 'Nam miền Nam trầm ổn, dứt khoát', pitch: 0.85, rate: 1.0, sizeLabel: '15 MB' },
-  { id: 'stephen_chow', label: 'Châu Tinh Trì', description: 'Nhanh nhẹn, hóm hỉnh, năng lượng cao', pitch: 1.18, rate: 1.08, sizeLabel: '18 MB' },
-  { id: 'kid_cheerful', label: 'Trẻ con', description: 'Giọng cao vui tươi, sinh động', pitch: 1.35, rate: 1.04, sizeLabel: '12 MB' },
+export const VOICE_OPTIONS: VoiceOptionItem[] = [
+  {
+    id: 'gentle_girl',
+    label: 'Nữ miền Nam dịu dàng',
+    shortLabel: 'Nữ Nam',
+    description: 'Giọng nữ nhẹ nhàng, dễ nghe khi đọc đơn hàng, khách hàng và thông báo.',
+    accentLabel: 'Miền Nam',
+    lang: 'vi-VN',
+    fallbackLangs: ['vi', 'vi-VN'],
+    pitch: 1.08,
+    rate: 0.98,
+    volumeScale: 1.0,
+    sampleText: 'Dạ chào anh Lương, giọng đọc nữ miền Nam dịu dàng của Vĩ Lương Business đang hoạt động mượt mà nha.',
+    orderSampleText: 'Đơn hàng mới của khách đã được lưu thành công, anh kiểm tra lại giúp em nhé.',
+    notificationSampleText: 'Có thông báo mới gửi tới anh Lương nè, bấm nghe thử là rõ liền.',
+    weatherSampleText: 'Hôm nay trời mát mẻ, gió nhẹ, thuận tiện cho anh đi giao máy và làm việc.',
+    preferredNameHints: ['vi-vn', 'vietnam', 'female', 'nu', 'nam', 'linh', 'mai', 'lan'],
+  },
+  {
+    id: 'northern_standard',
+    label: 'Nữ miền Bắc chuẩn',
+    shortLabel: 'Nữ Bắc',
+    description: 'Giọng đọc rõ ràng, mạch lạc, phù hợp đọc số dư, hóa đơn, báo cáo và thời tiết.',
+    accentLabel: 'Miền Bắc',
+    lang: 'vi-VN',
+    fallbackLangs: ['vi', 'vi-VN'],
+    pitch: 1.02,
+    rate: 1.0,
+    volumeScale: 1.0,
+    sampleText: 'Xin chào anh Lương. Giọng đọc nữ miền Bắc chuẩn của hệ thống trợ lý đã sẵn sàng phục vụ.',
+    orderSampleText: 'Đã ghi nhận thông tin đơn hàng và cập nhật công nợ khách hàng đầy đủ.',
+    notificationSampleText: 'Hệ thống vừa tiếp nhận thông báo mới và đưa vào hàng đợi đọc thành tiếng.',
+    weatherSampleText: 'Cập nhật dự báo thời tiết hiện tại: nhiệt độ ổn định, có thể có mưa rào cục bộ về chiều.',
+    preferredNameHints: ['vi-vn', 'vietnam', 'standard', 'bac', 'hanoi', 'minh', 'thu'],
+  },
+  {
+    id: 'deep_male',
+    label: 'Nam trầm ấm',
+    shortLabel: 'Nam Trầm',
+    description: 'Giọng nam chững chạc, âm vực trầm ổn định khi đọc lịch giao máy, bảo hành và cảnh báo.',
+    accentLabel: 'Nam Trầm',
+    lang: 'vi-VN',
+    fallbackLangs: ['vi', 'vi-VN'],
+    pitch: 0.86,
+    rate: 0.97,
+    volumeScale: 1.04,
+    sampleText: 'Chào anh Lương. Giọng nam trầm ấm đã sẵn sàng đọc rõ từng thông tin đơn hàng và cảnh báo.',
+    orderSampleText: 'Xác nhận đơn hàng đã lưu vào sổ, nhớ kiểm tra ngày giao và thời hạn bảo hành.',
+    notificationSampleText: 'Có biến động thông báo mới trên điện thoại, đang tiến hành đọc lần lượt.',
+    weatherSampleText: 'Bản tin thời tiết: chú ý độ ẩm và gió giật nhẹ khi di chuyển ngoài trời.',
+    preferredNameHints: ['vi-vn', 'vietnam', 'male', 'nam', 'man', 'tung', 'hung', 'duc'],
+  },
+  {
+    id: 'stephen_chow',
+    label: 'Hài hước kiểu Châu Tinh Trì',
+    shortLabel: 'Châu Tinh Trì',
+    description: 'Nhịp điệu nhanh, vui tươi, tạo điểm nhấn hài hước khi nhắc việc và báo tin.',
+    accentLabel: 'Vui Nhộn',
+    lang: 'vi-VN',
+    fallbackLangs: ['vi', 'vi-VN', 'zh-HK', 'en-US'],
+    pitch: 1.16,
+    rate: 1.12,
+    volumeScale: 1.05,
+    sampleText: 'Alo alo, tiền về hay tin nhắn tới rồi đại ca Lương ơi, bật loa nghe rõ trả lời liền!',
+    orderSampleText: 'Kèo thơm tới rồi đại ca ơi, đơn hàng đã vô sổ gọn gàng, không thiếu một xu!',
+    notificationSampleText: 'Ting ting, có tin nóng vừa rớt xuống thông báo, nghe ngay kẻo lỡ!',
+    weatherSampleText: 'Báo cáo thời tiết khẩn cấp cho đại ca: ra đường nhớ mang đồ che mưa nắng đầy đủ nha!',
+    preferredNameHints: ['vi-vn', 'vietnam', 'stephen', 'chow', 'cantonese', 'zh-hk', 'en-us'],
+  },
+  {
+    id: 'kid_cheerful',
+    label: 'Thiếu nhi lanh lợi',
+    shortLabel: 'Thiếu Nhi',
+    description: 'Giọng cao, tươi sáng, nghe vui tai, lanh lợi và dễ chú ý.',
+    accentLabel: 'Lanh Lợi',
+    lang: 'vi-VN',
+    fallbackLangs: ['vi', 'vi-VN'],
+    pitch: 1.28,
+    rate: 1.06,
+    volumeScale: 1.03,
+    sampleText: 'Dạ có thông báo mới gửi tới anh Lương nè, bấm nghe thử liền nha, vui ơi là vui luôn!',
+    orderSampleText: 'Hihi, đơn hàng mới được lưu xinh xắn vào hệ thống rồi nha anh Lương!',
+    notificationSampleText: 'Có thông báo mới tinh vừa tới nè, em đọc liền cho anh nghe nha!',
+    weatherSampleText: 'Thời tiết hôm nay có nắng nhẹ xen kẽ gió mát, anh nhớ giữ sức khỏe nha!',
+    preferredNameHints: ['vi-vn', 'vietnam', 'child', 'kid', 'junior', 'girl', 'boy'],
+  },
 ];
 
-export interface VoiceRuntimeState {
-  audioUnlocked: boolean;
-  speechBlocked: boolean;
-  pendingBlockedText: string;
-  isSpeaking: boolean;
-  usingMp3Fallback: boolean;
-  hasViVoice: boolean;
+export interface SpeakOptions {
+  persona?: VoicePersonaId;
+  volume?: number; // 0..100
+  rate?: number;
+  pitch?: number;
+  lang?: string;
+  queueMode?: boolean;
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: (err: unknown) => void;
 }
 
-const runtimeState: VoiceRuntimeState = {
-  audioUnlocked: false,
-  speechBlocked: false,
-  pendingBlockedText: '',
-  isSpeaking: false,
-  usingMp3Fallback: false,
-  hasViVoice: false,
+export interface VoiceActionResult {
+  ok: boolean;
+  persona: VoicePersonaId;
+  downloaded: boolean;
+  played: boolean;
+  message: string;
+}
+
+interface QueuedSpeechTask {
+  id: string;
+  text: string;
+  options: SpeakOptions;
+  resolve: () => void;
+}
+
+const PERSONA_PRESETS: Record<
+  VoicePersonaId,
+  { pitch: number; rate: number; lang: string; volumeScale: number }
+> = {
+  gentle_girl: { pitch: 1.08, rate: 0.98, lang: 'vi-VN', volumeScale: 1.0 },
+  northern_standard: { pitch: 1.02, rate: 1.0, lang: 'vi-VN', volumeScale: 1.0 },
+  deep_male: { pitch: 0.86, rate: 0.97, lang: 'vi-VN', volumeScale: 1.04 },
+  stephen_chow: { pitch: 1.16, rate: 1.12, lang: 'vi-VN', volumeScale: 1.05 },
+  kid_cheerful: { pitch: 1.28, rate: 1.06, lang: 'vi-VN', volumeScale: 1.03 },
 };
 
-type VoiceListener = (state: VoiceRuntimeState) => void;
-const voiceListeners = new Set<VoiceListener>();
-let sharedAudioCtx: AudioContext | null = null;
-let activeFallbackAudio: HTMLAudioElement | null = null;
-let speechWatchdogTimer: number | null = null;
-let speechCancelDelayTimer: number | null = null;
-let listenersInstalled = false;
-let playbackNonce = 0;
+const DOWNLOADED_VOICES_STORAGE_KEY = 'vl_downloaded_voices_v1';
+const SELECTED_VOICE_STORAGE_KEY = 'vl_selected_voice_persona_v1';
 
-function notifyVoiceListeners() {
-  const snap: VoiceRuntimeState = { ...runtimeState };
-  voiceListeners.forEach((cb) => {
-    try {
-      cb(snap);
-    } catch {
-      // Ignore subscriber error
+let activeUtterance: SpeechSynthesisUtterance | null = null;
+let fallbackTimer: number | null = null;
+let isSpeakingNow = false;
+let voicesCache: SpeechSynthesisVoice[] = [];
+const speechQueue: QueuedSpeechTask[] = [];
+let isProcessingQueue = false;
+
+function clearFallbackTimer(): void {
+  if (fallbackTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+  }
+}
+
+function getViLuongBridge(): Record<string, unknown> | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as Record<string, unknown>;
+  const cap = w.Capacitor as Record<string, unknown> | undefined;
+  const plugins = cap?.Plugins as Record<string, unknown> | undefined;
+  const bridge =
+    (plugins?.ViLuongBridge as Record<string, unknown> | undefined) ||
+    (w.ViLuongBridge as Record<string, unknown> | undefined) ||
+    null;
+  return bridge;
+}
+
+function sanitizeTextForSpeech(rawText: string): string {
+  if (!rawText) return '';
+  return rawText
+    .replace(/https?:\/\/\S+/gi, ' liên kết ')
+    .replace(/[#*_`~>|]+/g, ' ')
+    .replace(/\b(vnd|đ)\b/gi, ' đồng ')
+    .replace(/(\d)\.(\d{3})(?!\d)/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function refreshAvailableVoices(): SpeechSynthesisVoice[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return voicesCache;
+  }
+  try {
+    const list = window.speechSynthesis.getVoices();
+    if (Array.isArray(list) && list.length > 0) {
+      voicesCache = list;
     }
+  } catch {
+    // Ignore getVoices error
+  }
+  return voicesCache;
+}
+
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  refreshAvailableVoices();
+  try {
+    if (typeof window.speechSynthesis.addEventListener === 'function') {
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        refreshAvailableVoices();
+      });
+    } else {
+      window.speechSynthesis.onvoiceschanged = () => {
+        refreshAvailableVoices();
+      };
+    }
+  } catch {
+    // Ignore listener attach error
+  }
+}
+
+export function getVoiceOptionById(persona: VoicePersonaId): VoiceOptionItem {
+  return VOICE_OPTIONS.find((v) => v.id === persona) || VOICE_OPTIONS[0];
+}
+
+export function getSavedVoicePersona(): VoicePersonaId {
+  if (typeof window === 'undefined') return 'gentle_girl';
+  try {
+    const saved = window.localStorage.getItem(SELECTED_VOICE_STORAGE_KEY) as VoicePersonaId | null;
+    if (saved && VOICE_OPTIONS.some((v) => v.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return 'gentle_girl';
+}
+
+export function setSavedVoicePersona(persona: VoicePersonaId): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SELECTED_VOICE_STORAGE_KEY, persona);
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function getPersistedDownloadedVoices(): VoicePersonaId[] {
+  const base: VoicePersonaId[] = ['gentle_girl', 'northern_standard'];
+  if (typeof window === 'undefined') return base;
+  try {
+    const raw = window.localStorage.getItem(DOWNLOADED_VOICES_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const valid = parsed.filter((item): item is VoicePersonaId =>
+        VOICE_OPTIONS.some((opt) => opt.id === item)
+      );
+      return Array.from(new Set([...base, ...valid]));
+    }
+  } catch {
+    // Ignore storage parse error
+  }
+  return base;
+}
+
+export function persistDownloadedVoice(persona: VoicePersonaId): VoicePersonaId[] {
+  const current = getPersistedDownloadedVoices();
+  const next = Array.from(new Set([...current, persona]));
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DOWNLOADED_VOICES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage error
+    }
+  }
+  return next;
+}
+
+function findMatchingBrowserVoice(persona: VoicePersonaId): SpeechSynthesisVoice | null {
+  const voices = refreshAvailableVoices();
+  if (!voices || voices.length === 0) return null;
+
+  const viVoices = voices.filter((v) => (v.lang || '').toLowerCase().startsWith('vi'));
+  const pool = viVoices.length > 0 ? viVoices : voices;
+  const option = getVoiceOptionById(persona);
+
+  for (const hint of option.preferredNameHints) {
+    const h = hint.toLowerCase();
+    const matched = pool.find((v) => `${v.name} ${v.lang}`.toLowerCase().includes(h));
+    if (matched) return matched;
+  }
+
+  return viVoices[0] || voices[0] || null;
+}
+
+export function isSpeaking(): boolean {
+  return isSpeakingNow;
+}
+
+export function getSpeechQueueLength(): number {
+  return speechQueue.length + (isSpeakingNow ? 1 : 0);
+}
+
+export function clearSpeechQueue(): void {
+  while (speechQueue.length > 0) {
+    const task = speechQueue.shift();
+    if (task) {
+      try {
+        task.options.onEnd?.();
+      } catch {
+        // Ignore callback error
+      }
+      task.resolve();
+    }
+  }
+  isProcessingQueue = false;
+}
+
+export function stopSpeaking(): void {
+  clearFallbackTimer();
+  clearSpeechQueue();
+  activeUtterance = null;
+  isSpeakingNow = false;
+
+  try {
+    const bridge = getViLuongBridge();
+    if (bridge) {
+      const stopFn =
+        (bridge.stopSpeak as (() => unknown) | undefined) ||
+        (bridge.stopSpeaking as (() => unknown) | undefined) ||
+        (bridge.stopTts as (() => unknown) | undefined);
+      if (typeof stopFn === 'function') {
+        stopFn.call(bridge);
+      }
+    }
+  } catch {
+    // Ignore bridge stop error
+  }
+
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // Ignore speechSynthesis cancel error
+  }
+}
+
+async function callNativeBridgeSpeak(
+  bridge: Record<string, unknown>,
+  payload: {
+    text: string;
+    lang: string;
+    pitch: number;
+    rate: number;
+    volume: number;
+    persona: VoicePersonaId;
+  }
+): Promise<boolean> {
+  const candidates = ['speak', 'speakText', 'ttsSpeak', 'playTts'];
+  for (const fnName of candidates) {
+    const fn = bridge[fnName];
+    if (typeof fn === 'function') {
+      await Promise.resolve((fn as (args: Record<string, unknown>) => unknown).call(bridge, payload));
+      return true;
+    }
+  }
+  return false;
+}
+
+function speakSingleImmediate(text: string, options: SpeakOptions = {}): Promise<void> {
+  const cleanText = sanitizeTextForSpeech(text);
+  if (!cleanText) {
+    options.onEnd?.();
+    return Promise.resolve();
+  }
+
+  const persona: VoicePersonaId = options.persona || getSavedVoicePersona();
+  const preset = PERSONA_PRESETS[persona] || PERSONA_PRESETS.gentle_girl;
+  const baseVolume = Math.max(0, Math.min(1, (options.volume ?? 90) / 100));
+  const normalizedVolume = Math.max(0.05, Math.min(1, baseVolume * preset.volumeScale));
+  const rate = Math.max(0.5, Math.min(2.0, options.rate ?? preset.rate));
+  const pitch = Math.max(0.4, Math.min(2.0, options.pitch ?? preset.pitch));
+  const lang = options.lang || preset.lang;
+
+  stopSpeaking();
+  isSpeakingNow = true;
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let started = false;
+
+    const notifyStartOnce = () => {
+      if (!started) {
+        started = true;
+        isSpeakingNow = true;
+        options.onStart?.();
+      }
+    };
+
+    const finish = (isErr?: boolean, err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearFallbackTimer();
+      activeUtterance = null;
+      isSpeakingNow = false;
+      if (isErr) {
+        options.onError?.(err);
+      } else {
+        options.onEnd?.();
+      }
+      resolve();
+    };
+
+    const runWebFallback = () => {
+      speakWithWebSpeech(
+        cleanText,
+        lang,
+        pitch,
+        rate,
+        normalizedVolume,
+        persona,
+        notifyStartOnce,
+        finish
+      );
+    };
+
+    try {
+      const bridge = getViLuongBridge();
+      if (Capacitor.isNativePlatform() && bridge) {
+        notifyStartOnce();
+        const estimatedMs = Math.max(2400, Math.min(30000, cleanText.length * 85));
+        fallbackTimer = window.setTimeout(() => finish(false), estimatedMs);
+
+        callNativeBridgeSpeak(bridge, {
+          text: cleanText,
+          lang,
+          pitch,
+          rate,
+          volume: normalizedVolume,
+          persona,
+        })
+          .then((handled) => {
+            if (handled) {
+              finish(false);
+            } else {
+              clearFallbackTimer();
+              runWebFallback();
+            }
+          })
+          .catch(() => {
+            clearFallbackTimer();
+            runWebFallback();
+          });
+        return;
+      }
+    } catch {
+      // Fallback to Web Speech API
+    }
+
+    runWebFallback();
   });
 }
 
-export function getVoiceRuntimeState(): VoiceRuntimeState {
-  return { ...runtimeState };
-}
-
-export function subscribeVoiceRuntime(cb: VoiceListener): () => void {
-  voiceListeners.add(cb);
-  cb({ ...runtimeState });
-  return () => {
-    voiceListeners.delete(cb);
-  };
-}
-
-export function isSpeechSynthesisSupported(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window;
-}
-
-function detectViVoiceSupport() {
-  if (!isSpeechSynthesisSupported()) return;
-  try {
-    const voices = window.speechSynthesis.getVoices?.() || [];
-    const found = voices.some(
-      (v) =>
-        v.lang.toLowerCase().startsWith('vi') ||
-        v.name.toLowerCase().includes('vietnam')
-    );
-    if (found !== runtimeState.hasViVoice) {
-      runtimeState.hasViVoice = found;
-      notifyVoiceListeners();
-    }
-  } catch {
-    // Ignore
-  }
-}
-
-function getOrCreateSharedAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
-    return sharedAudioCtx;
-  }
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-  sharedAudioCtx = new Ctx();
-  return sharedAudioCtx;
-}
-
-export function stopFallbackSpeechAudio() {
-  if (speechWatchdogTimer !== null) {
-    window.clearTimeout(speechWatchdogTimer);
-    speechWatchdogTimer = null;
-  }
-  if (speechCancelDelayTimer !== null) {
-    window.clearTimeout(speechCancelDelayTimer);
-    speechCancelDelayTimer = null;
-  }
-  if (activeFallbackAudio) {
-    try {
-      activeFallbackAudio.pause();
-      activeFallbackAudio.currentTime = 0;
-    } catch {
-      // Ignore
-    }
-    activeFallbackAudio = null;
-  }
-}
-
-export function stopAllSpeech() {
-  playbackNonce += 1;
-  stopFallbackSpeechAudio();
-  if (isSpeechSynthesisSupported()) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // Ignore
-    }
-  }
-  runtimeState.isSpeaking = false;
-  setGlobalSelfAudioState({ isSpeakingOutput: false });
-  notifyVoiceListeners();
-}
-
-/**
- * Unlocks AudioContext + speechSynthesis voices on the user's first tap/click anywhere in the app.
- */
-export function unlockAudioForSpeech(opts?: {
-  speakPending?: boolean;
-  speakTestPhrase?: boolean;
-  volume?: number;
-  persona?: VoicePersonaId;
-}): boolean {
-  try {
-    const ctx = getOrCreateSharedAudioContext();
-    if (ctx) {
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      // Play a silent 1-sample buffer to unlock browser audio hardware in iframes / mobile webviews
-      try {
-        const buffer = ctx.createBuffer(1, 1, 22050);
-        const src = ctx.createBufferSource();
-        src.buffer = buffer;
-        src.connect(ctx.destination);
-        src.start(0);
-      } catch {
-        // Ignore silent unlock errors
-      }
-    }
-
-    if (isSpeechSynthesisSupported()) {
-      try {
-        window.speechSynthesis.getVoices?.();
-        window.speechSynthesis.resume?.();
-        detectViVoiceSupport();
-      } catch {
-        // Ignore
-      }
-    }
-
-    runtimeState.audioUnlocked = true;
-    const queuedText = runtimeState.pendingBlockedText;
-    runtimeState.speechBlocked = false;
-    runtimeState.pendingBlockedText = '';
-    notifyVoiceListeners();
-
-    if (opts?.speakTestPhrase) {
-      speakVietnamese(TEST_VOICE_PHRASE, {
-        volume: opts.volume ?? 100,
-        persona: opts.persona || 'northern_standard',
-        enabled: true,
-        forceStandard: true,
-      });
-    } else if (opts?.speakPending && queuedText) {
-      speakVietnamese(queuedText, {
-        volume: opts.volume ?? 100,
-        persona: opts.persona,
-        enabled: true,
-        forceStandard: true,
-      });
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function initVoiceUnlockListeners() {
-  if (typeof window === 'undefined' || listenersInstalled) return;
-  listenersInstalled = true;
-
-  const handleFirstGesture = (ev: Event) => {
-    const target = ev.target as HTMLElement | null;
-    if (target?.closest?.('[data-voice-unlock-btn="true"]')) {
-      return;
-    }
-    const shouldSpeakPending = runtimeState.speechBlocked && Boolean(runtimeState.pendingBlockedText);
-    void unlockAudioForSpeech({ speakPending: shouldSpeakPending });
-  };
-
-  window.addEventListener('pointerdown', handleFirstGesture, { capture: true, passive: true });
-  window.addEventListener('keydown', handleFirstGesture, { capture: true, passive: true });
-
-  if (isSpeechSynthesisSupported()) {
-    detectViVoiceSupport();
-    try {
-      window.speechSynthesis.addEventListener?.('voiceschanged', detectViVoiceSupport);
-    } catch {
-      // Ignore
-    }
-  }
-}
-
-function splitSpeechChunks(text: string, maxLen = 175): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
-
-  const parts = clean.split(/(?<=[.!?。\n,;])\s+/);
-  const chunks: string[] = [];
-  let current = '';
-
-  for (const part of parts) {
-    if ((current + ' ' + part).trim().length <= maxLen) {
-      current = (current + ' ' + part).trim();
-    } else {
-      if (current) chunks.push(current);
-      if (part.length <= maxLen) {
-        current = part;
-      } else {
-        for (let i = 0; i < part.length; i += maxLen) {
-          chunks.push(part.slice(i, i + maxLen));
-        }
-        current = '';
-      }
-    }
-  }
-  if (current) chunks.push(current);
-  return chunks;
-}
-
-function markSpeechBlocked(text: string) {
-  runtimeState.speechBlocked = true;
-  runtimeState.pendingBlockedText = text;
-  runtimeState.isSpeaking = false;
-  setGlobalSelfAudioState({ isSpeakingOutput: false });
-  notifyVoiceListeners();
-}
-
-function playSoftAudioBeepFallback(volume01: number) {
-  try {
-    const ctx = getOrCreateSharedAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(587.33, now);
-    osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
-    gain.gain.setValueAtTime(Math.max(0.05, volume01 * 0.22), now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.36);
-  } catch {
-    // Ignore WebAudio error
-  }
-}
-
-async function playMp3AudioFallback(
+function speakWithWebSpeech(
   text: string,
-  options: {
-    volume01: number;
-    nonce: number;
-    onEnd?: () => void;
-  }
-) {
-  stopFallbackSpeechAudio();
-  runtimeState.usingMp3Fallback = true;
-  runtimeState.isSpeaking = true;
-  setGlobalSelfAudioState({ isSpeakingOutput: true });
-  notifyVoiceListeners();
-
-  const isExactTestPhrase = text.trim() === TEST_VOICE_PHRASE;
-  const chunks = isExactTestPhrase ? [text] : splitSpeechChunks(text);
-
-  const finishPlayback = () => {
-    if (playbackNonce !== options.nonce) return;
-    runtimeState.isSpeaking = false;
-    setGlobalSelfAudioState({ isSpeakingOutput: false });
-    notifyVoiceListeners();
-    options.onEnd?.();
-  };
-
-  const playUrl = (url: string): Promise<'ok' | 'blocked' | 'error'> =>
-    new Promise((resolve) => {
-      if (playbackNonce !== options.nonce) {
-        resolve('ok');
-        return;
-      }
-      try {
-        const audio = new Audio(url);
-        audio.volume = options.volume01;
-        activeFallbackAudio = audio;
-
-        let settled = false;
-        const cleanup = (res: 'ok' | 'blocked' | 'error') => {
-          if (settled) return;
-          settled = true;
-          audio.onended = null;
-          audio.onerror = null;
-          if (activeFallbackAudio === audio) {
-            activeFallbackAudio = null;
-          }
-          resolve(res);
-        };
-
-        audio.onended = () => cleanup('ok');
-        audio.onerror = () => cleanup('error');
-
-        const playPromise = audio.play();
-        if (playPromise && typeof playPromise.then === 'function') {
-          playPromise
-            .then(() => {
-              // Playing normally
-            })
-            .catch((err: unknown) => {
-              const errName = err instanceof Error ? err.name : '';
-              if (errName === 'NotAllowedError') {
-                cleanup('blocked');
-              } else {
-                cleanup('error');
-              }
-            });
-        }
-      } catch {
-        resolve('error');
-      }
-    });
-
-  for (const chunk of chunks) {
-    if (playbackNonce !== options.nonce) return;
-
-    const primaryUrl = isExactTestPhrase
-      ? TEST_MP3_PATH
-      : `/api/tts?text=${encodeURIComponent(chunk)}`;
-
-    let status = await playUrl(primaryUrl);
-
-    if (status === 'error') {
-      // Offline or upstream TTS unavailable -> play bundled local Vietnamese MP3 file (never silent!)
-      const localMp3 = isExactTestPhrase ? TEST_MP3_PATH : FALLBACK_MP3_PATH;
-      status = await playUrl(localMp3);
-      if (status === 'error') {
-        playSoftAudioBeepFallback(options.volume01);
-      }
-      break;
-    }
-
-    if (status === 'blocked') {
-      markSpeechBlocked(text);
-      options.onEnd?.();
-      return;
-    }
-  }
-
-  finishPlayback();
-}
-
-export function speakVietnamese(
-  text: string,
-  options: {
-    volume?: number;
-    persona?: VoicePersonaId;
-    enabled?: boolean;
-    forceStandard?: boolean;
-    onEnd?: () => void;
-  } = {}
-) {
-  if (options.enabled === false || !text.trim()) {
-    setGlobalSelfAudioState({ isSpeakingOutput: false });
-    runtimeState.isSpeaking = false;
-    notifyVoiceListeners();
-    options.onEnd?.();
+  lang: string,
+  pitch: number,
+  rate: number,
+  volume: number,
+  persona: VoicePersonaId,
+  notifyStartOnce: () => void,
+  finish: (isErr?: boolean, err?: unknown) => void
+): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    notifyStartOnce();
+    finish(false);
     return;
   }
 
-  initVoiceUnlockListeners();
-  playbackNonce += 1;
-  const myNonce = playbackNonce;
-
-  const volume01 =
-    options.forceStandard || options.volume === undefined || options.volume >= 95
-      ? 1.0
-      : Math.max(0.15, Math.min(1.0, options.volume / 100));
-
-  stopFallbackSpeechAudio();
-
-  // If user never interacted yet and browser hasn't unlocked audio, try unlocking context quietly;
-  // if speechSynthesis refuses or stalls silently, markSpeechBlocked triggers the interactive bubble.
-  if (!isSpeechSynthesisSupported()) {
-    void playMp3AudioFallback(text, { volume01, nonce: myNonce, onEnd: options.onEnd });
-    return;
-  }
-
-  const runSpeechSynthesis = () => {
-    if (playbackNonce !== myNonce) return;
-
-    try {
-      const voices = window.speechSynthesis.getVoices?.() || [];
-      const viVoice =
-        voices.find((v) => v.lang.toLowerCase() === 'vi-vn') ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('vi')) ||
-        voices.find((v) => v.name.toLowerCase().includes('vietnam'));
-      const defaultVoice = voices.find((v) => v.default) || voices[0] || null;
-
-      const utterance = new SpeechSynthesisUtterance(text);
-
-      if (viVoice) {
-        utterance.voice = viVoice;
-        utterance.lang = viVoice.lang || 'vi-VN';
-      } else if (defaultVoice) {
-        // Fall back to system default voice if no vi-VN voice is installed
-        utterance.voice = defaultVoice;
-        utterance.lang = defaultVoice.lang || 'vi-VN';
-      } else {
-        utterance.lang = 'vi-VN';
-      }
-
-      const persona =
-        VOICE_PERSONAS.find((p) => p.id === (options.persona || 'gentle_girl')) ?? VOICE_PERSONAS[0];
-      utterance.pitch = options.forceStandard ? 1.0 : persona.pitch;
-      utterance.rate = options.forceStandard ? 1.0 : persona.rate;
-      utterance.volume = volume01;
-
-      let started = false;
-      let settled = false;
-
-      const clearWatchdog = () => {
-        if (speechWatchdogTimer !== null) {
-          window.clearTimeout(speechWatchdogTimer);
-          speechWatchdogTimer = null;
-        }
-      };
-
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearWatchdog();
-        if (playbackNonce === myNonce) {
-          runtimeState.isSpeaking = false;
-          setGlobalSelfAudioState({ isSpeakingOutput: false });
-          notifyVoiceListeners();
-        }
-        options.onEnd?.();
-      };
-
-      utterance.onstart = () => {
-        if (playbackNonce !== myNonce) return;
-        started = true;
-        clearWatchdog();
-        runtimeState.audioUnlocked = true;
-        runtimeState.speechBlocked = false;
-        runtimeState.pendingBlockedText = '';
-        runtimeState.usingMp3Fallback = false;
-        runtimeState.isSpeaking = true;
-        setGlobalSelfAudioState({ isSpeakingOutput: true });
-        notifyVoiceListeners();
-      };
-
-      utterance.onend = done;
-
-      utterance.onerror = (ev: SpeechSynthesisErrorEvent) => {
-        if (settled || playbackNonce !== myNonce) return;
-        settled = true;
-        clearWatchdog();
-        const errCode = ev?.error || '';
-        if (errCode === 'not-allowed' || (!runtimeState.audioUnlocked && errCode === 'interrupted')) {
-          markSpeechBlocked(text);
-          options.onEnd?.();
-          return;
-        }
-        // Any speechSynthesis error -> immediately fall back to pre-recorded / proxy MP3 Audio!
-        void playMp3AudioFallback(text, { volume01, nonce: myNonce, onEnd: options.onEnd });
-      };
-
-      runtimeState.isSpeaking = true;
-      setGlobalSelfAudioState({ isSpeakingOutput: true });
-      notifyVoiceListeners();
-
-      window.speechSynthesis.resume?.();
-      window.speechSynthesis.speak(utterance);
-
-      // Watchdog: in iframe / headless Chrome Preview, speechSynthesis sometimes stalls silently
-      // without firing onstart/onerror. After 750ms of silence, either show tap-to-enable bubble
-      // (if not unlocked yet) or immediately switch to MP3 Audio fallback!
-      speechWatchdogTimer = window.setTimeout(() => {
-        if (settled || started || playbackNonce !== myNonce) return;
-        const stillIdle = !window.speechSynthesis.speaking;
-        if (stillIdle) {
-          settled = true;
-          try {
-            window.speechSynthesis.cancel();
-          } catch {
-            // Ignore
-          }
-          if (!runtimeState.audioUnlocked) {
-            markSpeechBlocked(text);
-            options.onEnd?.();
-          } else {
-            void playMp3AudioFallback(text, { volume01, nonce: myNonce, onEnd: options.onEnd });
-          }
-        }
-      }, 750);
-    } catch {
-      void playMp3AudioFallback(text, { volume01, nonce: myNonce, onEnd: options.onEnd });
-    }
-  };
-
-  // Preserve synchronous user-gesture call stack if nothing is currently speaking;
-  // only cancel + brief delay when interrupting an active utterance (avoids Chromium cancel() drop bug).
-  if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // Ignore
-    }
-    speechCancelDelayTimer = window.setTimeout(runSpeechSynthesis, 45);
-  } else {
-    runSpeechSynthesis();
-  }
-}
-
-let audioCtx: AudioContext | null = null;
-let musicMasterGain: GainNode | null = null;
-let musicInterval: number | null = null;
-
-export function stopMusicAudio() {
-  if (musicInterval !== null) {
-    window.clearInterval(musicInterval);
-    musicInterval = null;
-  }
-  musicMasterGain = null;
-  if (audioCtx) {
-    audioCtx.close().catch(() => {});
-    audioCtx = null;
-  }
-}
-
-export function setMusicAudioVolume(mediaVolumePercent: number) {
-  if (musicMasterGain && audioCtx) {
-    const val = Math.max(0.01, Math.min(0.35, (mediaVolumePercent / 100) * 0.22));
-    musicMasterGain.gain.setValueAtTime(val, audioCtx.currentTime);
-  }
-}
-
-export function startMusicAudio(mediaVolumePercent: number) {
-  stopMusicAudio();
   try {
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    audioCtx = new Ctx();
-    const masterGain = audioCtx.createGain();
-    musicMasterGain = masterGain;
-    masterGain.gain.value = Math.max(0.02, Math.min(0.35, (mediaVolumePercent / 100) * 0.22));
-    masterGain.connect(audioCtx.destination);
+    refreshAvailableVoices();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = lang;
+    utterance.pitch = pitch;
+    utterance.rate = rate;
+    utterance.volume = volume;
 
-    // Gentle sentimental Vietnamese ballad chord progression (Am - F - C - G)
-    const chords = [
-      [220.0, 261.63, 329.63],
-      [174.61, 220.0, 261.63],
-      [261.63, 329.63, 392.0],
-      [196.0, 246.94, 293.66],
-    ];
-    let step = 0;
+    const matchedVoice = findMatchingBrowserVoice(persona);
+    if (matchedVoice) {
+      utterance.voice = matchedVoice;
+      if (matchedVoice.lang) {
+        utterance.lang = matchedVoice.lang;
+      }
+    }
 
-    const playChord = () => {
-      if (!audioCtx) return;
-      const now = audioCtx.currentTime;
-      const notes = chords[step % chords.length];
-      step += 1;
+    const estimatedMs = Math.max(2600, Math.min(30000, text.length * 90));
+    fallbackTimer = window.setTimeout(() => {
+      finish(false);
+    }, estimatedMs);
 
-      notes.forEach((freq, idx) => {
-        if (!audioCtx) return;
-        const osc = audioCtx.createOscillator();
-        const noteGain = audioCtx.createGain();
-        osc.type = idx === 0 ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(freq, now);
-
-        noteGain.gain.setValueAtTime(0.001, now);
-        noteGain.gain.exponentialRampToValueAtTime(0.35 / (idx + 1), now + 0.15);
-        noteGain.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
-
-        osc.connect(noteGain);
-        noteGain.connect(masterGain);
-        osc.start(now);
-        osc.stop(now + 1.5);
-      });
+    utterance.onstart = () => {
+      notifyStartOnce();
     };
 
-    playChord();
-    musicInterval = window.setInterval(playChord, 1500);
-  } catch {
-    // Ignore audio context restrictions if blocked
+    utterance.onend = () => {
+      finish(false);
+    };
+
+    utterance.onerror = (ev) => {
+      const errName = (ev as SpeechSynthesisErrorEvent)?.error || '';
+      if (errName === 'interrupted' || errName === 'canceled') {
+        finish(false);
+      } else {
+        finish(true, ev);
+      }
+    };
+
+    activeUtterance = utterance;
+    notifyStartOnce();
+    window.speechSynthesis.speak(utterance);
+  } catch (err) {
+    finish(true, err);
   }
+}
+
+async function drainSpeechQueue(): Promise<void> {
+  if (isProcessingQueue) return;
+  isProcessingQueue = true;
+
+  try {
+    while (speechQueue.length > 0) {
+      const nextTask = speechQueue.shift();
+      if (!nextTask) break;
+      try {
+        await speakSingleImmediate(nextTask.text, nextTask.options);
+      } catch {
+        // Continue next item in queue
+      }
+      nextTask.resolve();
+    }
+  } finally {
+    isProcessingQueue = false;
+  }
+}
+
+export function speakText(text: string, options: SpeakOptions = {}): Promise<void> {
+  if (options.queueMode) {
+    return new Promise<void>((resolve) => {
+      speechQueue.push({
+        id: `tts_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        text,
+        options,
+        resolve,
+      });
+      void drainSpeechQueue();
+    });
+  }
+  return speakSingleImmediate(text, options);
+}
+
+export async function speakRepeatedly(
+  text: string,
+  repeatCount: number,
+  options: SpeakOptions = {},
+  delayBetweenMs: number = 450
+): Promise<void> {
+  const total = Math.max(1, Math.min(50, Math.floor(repeatCount || 1)));
+  const clean = sanitizeTextForSpeech(text);
+  if (!clean) {
+    options.onEnd?.();
+    return;
+  }
+
+  options.onStart?.();
+  try {
+    for (let i = 0; i < total; i++) {
+      await speakSingleImmediate(clean, {
+        ...options,
+        onStart: undefined,
+        onEnd: undefined,
+      });
+      if (i < total - 1 && delayBetweenMs > 0) {
+        await new Promise<void>((r) => window.setTimeout(r, delayBetweenMs));
+      }
+    }
+    options.onEnd?.();
+  } catch (err) {
+    options.onError?.(err);
+  }
+}
+
+export async function selectVoicePersona(persona: VoicePersonaId): Promise<VoiceOptionItem> {
+  const option = getVoiceOptionById(persona);
+  setSavedVoicePersona(option.id);
+  refreshAvailableVoices();
+
+  try {
+    const bridge = getViLuongBridge();
+    if (Capacitor.isNativePlatform() && bridge) {
+      const fn =
+        (bridge.setVoicePersona as ((args: Record<string, unknown>) => unknown) | undefined) ||
+        (bridge.selectVoice as ((args: Record<string, unknown>) => unknown) | undefined);
+      if (typeof fn === 'function') {
+        await Promise.resolve(fn.call(bridge, { persona: option.id, lang: option.lang }));
+      }
+    }
+  } catch {
+    // Ignore native voice selection error
+  }
+
+  return option;
+}
+
+export async function previewVoicePersona(
+  persona: VoicePersonaId,
+  volume: number = 90,
+  customText?: string
+): Promise<VoiceActionResult> {
+  const option = await selectVoicePersona(persona);
+  const textToRead = (customText && customText.trim()) || option.sampleText;
+
+  try {
+    const bridge = getViLuongBridge();
+    if (Capacitor.isNativePlatform() && bridge && typeof bridge.previewVoice === 'function') {
+      await Promise.resolve(
+        (bridge.previewVoice as (args: Record<string, unknown>) => unknown).call(bridge, {
+          persona: option.id,
+          text: textToRead,
+          pitch: option.pitch,
+          rate: option.rate,
+          lang: option.lang,
+          volume: Math.max(0.05, Math.min(1, (volume / 100) * option.volumeScale)),
+        })
+      );
+      return {
+        ok: true,
+        persona: option.id,
+        downloaded: getPersistedDownloadedVoices().includes(option.id),
+        played: true,
+        message: `Đã chọn và phát thử giọng "${option.label}".`,
+      };
+    }
+  } catch {
+    // Fallback to speakSingleImmediate
+  }
+
+  await speakSingleImmediate(textToRead, {
+    persona: option.id,
+    volume,
+    rate: option.rate,
+    pitch: option.pitch,
+    lang: option.lang,
+  });
+
+  return {
+    ok: true,
+    persona: option.id,
+    downloaded: getPersistedDownloadedVoices().includes(option.id),
+    played: true,
+    message: `Đã chọn và phát thử giọng "${option.label}".`,
+  };
+}
+
+export async function downloadAndPreviewVoicePersona(
+  persona: VoicePersonaId,
+  volume: number = 90
+): Promise<VoiceActionResult> {
+  const option = await selectVoicePersona(persona);
+  let bridgeInstalled = false;
+
+  try {
+    const bridge = getViLuongBridge();
+    if (Capacitor.isNativePlatform() && bridge) {
+      const installFn =
+        (bridge.installOrCheckTtsVoice as ((args: Record<string, unknown>) => unknown) | undefined) ||
+        (bridge.downloadVoice as ((args: Record<string, unknown>) => unknown) | undefined) ||
+        (bridge.ensureTtsLanguage as ((args: Record<string, unknown>) => unknown) | undefined);
+
+      if (typeof installFn === 'function') {
+        await Promise.resolve(
+          installFn.call(bridge, {
+            persona: option.id,
+            lang: option.lang,
+            fallbackLangs: option.fallbackLangs,
+          })
+        );
+        bridgeInstalled = true;
+      }
+    }
+  } catch {
+    bridgeInstalled = false;
+  }
+
+  const downloadedList = persistDownloadedVoice(option.id);
+  const previewResult = await previewVoicePersona(option.id, volume, option.sampleText);
+
+  return {
+    ok: true,
+    persona: option.id,
+    downloaded: downloadedList.includes(option.id),
+    played: previewResult.played,
+    message: bridgeInstalled
+      ? `Đã tải/kích hoạt gói giọng "${option.label}" và phát nghe thử.`
+      : `Đã lưu gói giọng "${option.label}" và phát nghe thử thành công.`,
+  };
+}
+
+export async function openSystemTtsSettings(): Promise<boolean> {
+  try {
+    const bridge = getViLuongBridge();
+    if (Capacitor.isNativePlatform() && bridge) {
+      const openFn =
+        (bridge.openTtsSettings as (() => unknown) | undefined) ||
+        (bridge.openTextToSpeechSettings as (() => unknown) | undefined);
+      if (typeof openFn === 'function') {
+        await Promise.resolve(openFn.call(bridge));
+        return true;
+      }
+    }
+  } catch {
+    // Ignore native settings error
+  }
+  return false;
 }
