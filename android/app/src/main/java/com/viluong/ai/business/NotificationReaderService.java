@@ -1,151 +1,107 @@
 package com.viluong.ai.business;
 
-import android.app.KeyguardManager;
 import android.app.Notification;
-import android.content.Context;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
+import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
-import android.speech.tts.TextToSpeech;
-
-import java.util.Arrays;
-import java.util.HashSet;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Iterator;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
-public class NotificationReaderService extends NotificationListenerService implements TextToSpeech.OnInitListener {
-    public static final String PREFS_NAME = "vl_bridge_prefs";
-    public static final String KEY_MONITORED_PACKAGES = "monitored_packages";
-
-    private static final Set<String> DEFAULT_IMPORTANT_PACKAGES = new HashSet<>(Arrays.asList(
-        "com.zing.zalo",
-        "com.facebook.orca",
-        "com.facebook.katana",
-        "com.VCB",
-        "com.mbmobile",
-        "vn.com.techcombank.bb.app",
-        "com.mservice.momotransfer",
-        "com.vnpay.bidv",
-        "com.tpb.mb.gprsandroid",
-        "com.vietinbank.ipay",
-        "mobile.acb.com.vn",
-        "com.android.mms"
-    ));
-
-    private TextToSpeech tts;
-    private boolean ttsReady = false;
-    private String lastSignature = "";
-    private long lastSignatureTime = 0L;
+public class NotificationReaderService extends NotificationListenerService {
+    private static final long DEDUP_WINDOW_MS = 3000L;
+    private static final Map<String, Long> recentDedupCache = new ConcurrentHashMap<>();
+    private final Handler cleanupHandler = new Handler(Looper.getMainLooper());
 
     @Override
-    public void onCreate() {
-        super.onCreate();
-        tts = new TextToSpeech(this, this);
-    }
-
-    @Override
-    public void onInit(int status) {
-        if (status == TextToSpeech.SUCCESS) {
-            int res = tts.setLanguage(new Locale("vi", "VN"));
-            ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED;
-        }
-    }
-
-    public static void saveMonitoredPackages(Context context, Set<String> packages) {
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putStringSet(KEY_MONITORED_PACKAGES, new HashSet<>(packages)).apply();
-    }
-
-    private Set<String> loadMonitoredPackages() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> saved = prefs.getStringSet(KEY_MONITORED_PACKAGES, null);
-        if (saved != null && !saved.isEmpty()) {
-            return saved;
-        }
-        return DEFAULT_IMPORTANT_PACKAGES;
-    }
-
-    private boolean isPackageMonitored(String pkg, Set<String> monitored) {
-        if (monitored.contains(pkg)) return true;
-        String lower = pkg.toLowerCase(Locale.ROOT);
-        return lower.contains("zalo")
-            || lower.contains("vcb")
-            || lower.contains("mbmobile")
-            || lower.contains("techcombank")
-            || lower.contains("momo")
-            || lower.contains("bidv")
-            || lower.contains("acb")
-            || lower.contains("tpb")
-            || lower.contains("vietinbank")
-            || lower.equals("com.android.mms");
+    public void onListenerConnected() {
+        super.onListenerConnected();
+        cleanupExpiredCache();
     }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        if (sbn == null || sbn.getNotification() == null) return;
-        String pkg = sbn.getPackageName();
-        if (pkg == null || pkg.equals(getPackageName())) return;
+        if (sbn == null) return;
+        Notification notification = sbn.getNotification();
+        if (notification == null) return;
 
-        // Skip ongoing summary / silent foreground service notifications
-        if ((sbn.getNotification().flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
+        String packageName = sbn.getPackageName() != null ? sbn.getPackageName() : "unknown";
+        int notifId = sbn.getId();
+        long postTime = sbn.getPostTime() > 0 ? sbn.getPostTime() : System.currentTimeMillis();
 
-        Bundle extras = sbn.getNotification().extras;
-        if (extras == null) return;
-
-        CharSequence titleSeq = extras.getCharSequence(Notification.EXTRA_TITLE);
-        CharSequence bigTextSeq = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
-        CharSequence textSeq = extras.getCharSequence(Notification.EXTRA_TEXT);
-        CharSequence subSeq = extras.getCharSequence(Notification.EXTRA_SUB_TEXT);
-
-        String sender = titleSeq != null ? titleSeq.toString().trim() : "Thông báo";
-        String message = "";
-        if (bigTextSeq != null && !bigTextSeq.toString().trim().isEmpty()) {
-            message = bigTextSeq.toString().trim();
-        } else if (textSeq != null && !textSeq.toString().trim().isEmpty()) {
-            message = textSeq.toString().trim();
-        } else if (subSeq != null && !subSeq.toString().trim().isEmpty()) {
-            message = subSeq.toString().trim();
+        Bundle extras = notification.extras;
+        CharSequence titleCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TITLE) : "";
+        CharSequence textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_BIG_TEXT) : null;
+        if (textCs == null || textCs.length() == 0) {
+            textCs = extras != null ? extras.getCharSequence(Notification.EXTRA_TEXT) : "";
         }
-        if (message.isEmpty()) return;
+
+        String title = titleCs != null ? titleCs.toString().trim() : "";
+        String text = textCs != null ? textCs.toString().trim() : "";
+        String content = (!title.isEmpty() && !text.isEmpty())
+                ? (title + ": " + text)
+                : (!text.isEmpty() ? text : title);
+
+        if (content.isEmpty()) return;
 
         long now = System.currentTimeMillis();
-        String signature = pkg + "|" + sender + "|" + message;
-        if (signature.equals(lastSignature) && (now - lastSignatureTime) < 2500L) {
+        cleanupExpiredCache();
+
+        // Chỉ chặn trùng trong 3 giây cho cùng 1 id + cùng 1 nội dung
+        String idContentKey = packageName + "|" + notifId + "|" + content;
+        Long lastSeen = recentDedupCache.get(idContentKey);
+        if (lastSeen != null && (now - lastSeen) <= DEDUP_WINDOW_MS) {
             return;
         }
-        lastSignature = signature;
-        lastSignatureTime = now;
+        recentDedupCache.put(idContentKey, now);
+        cleanupHandler.postDelayed(this::cleanupExpiredCache, DEDUP_WINDOW_MS + 100L);
 
-        String appName = pkg;
-        try {
-            PackageManager pm = getPackageManager();
-            appName = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
-        } catch (Exception ignored) {}
+        // Mỗi thông báo mới có key riêng = packageName + id + postTime + text
+        String uniqueNotificationKey = packageName + "_" + notifId + "_" + postTime + "_" + content.hashCode();
+        String appLabel = resolveAppLabel(packageName);
+        String timeStr = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date(postTime));
+        String logLine = "Đã nhận thông báo: " + appLabel + " - " + content + " - " + timeStr;
 
-        Set<String> monitored = loadMonitoredPackages();
-        boolean isImportantApp = isPackageMonitored(pkg, monitored);
-        if (!isImportantApp) return;
+        Intent broadcast = new Intent("com.viluong.ai.business.ACTION_NEW_NOTIFICATION");
+        broadcast.setPackage(getPackageName());
+        broadcast.putExtra("uniqueKey", uniqueNotificationKey);
+        broadcast.putExtra("packageName", packageName);
+        broadcast.putExtra("appName", appLabel);
+        broadcast.putExtra("title", title);
+        broadcast.putExtra("text", content);
+        broadcast.putExtra("postTime", postTime);
+        broadcast.putExtra("timeStr", timeStr);
+        broadcast.putExtra("logLine", logLine);
+        sendBroadcast(broadcast);
 
-        ViLuongBridgePlugin.emitNotificationEvent(pkg, appName, sender, message);
+        AiForegroundService.enqueueNotificationSpeech(getApplicationContext(), appLabel, content, logLine);
+    }
 
-        KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-        boolean isLocked = km != null && km.isKeyguardLocked();
-        boolean speakInService = !ViLuongBridgePlugin.isAppInForeground() || isLocked;
-
-        if (speakInService && ttsReady) {
-            String spoken = "Thông báo từ " + appName + ". " + sender + ": " + message;
-            tts.speak(spoken, TextToSpeech.QUEUE_ADD, null, "notif_" + now);
+    private void cleanupExpiredCache() {
+        long now = System.currentTimeMillis();
+        Iterator> it = recentDedupCache.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> entry = it.next();
+            if (now - entry.getValue() > DEDUP_WINDOW_MS) {
+                it.remove();
+            }
         }
     }
 
-    @Override
-    public void onDestroy() {
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
+    private String resolveAppLabel(String pkg) {
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+            CharSequence label = pm.getApplicationLabel(info);
+            return label != null ? label.toString() : pkg;
+        } catch (Exception e) {
+            return pkg;
         }
-        super.onDestroy();
     }
 }
