@@ -1,616 +1,313 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppSettings, MonitoredApp, NotificationItem, WeatherState } from '../types/app';
-import { getBridge, nativeGetCurrentGps } from '../utils/capacitorBridge';
-import { Icon3D, Icon3DName } from './Icon3D';
-import { LiquidCheckbox, LiquidToggle } from './LiquidControls';
+import React, { useMemo, useState } from 'react';
+import { AppSettings, NotificationItem, WeatherInfo } from '../types/app';
+import { formatDateTimeVi } from '../utils/format';
 
-interface TabNotificationsProps {
-  settings: AppSettings;
-  apps: MonitoredApp[];
+export interface TabNotificationsProps {
   notifications: NotificationItem[];
-  weather: WeatherState | null;
-  onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onUpdateApps: (apps: MonitoredApp[]) => void;
-  onReadNotification: (item: NotificationItem) => void;
-  onAddTestNotification: (item: NotificationItem) => void;
-  onTriggerRainAlert: () => void;
-  onSpeakText: (text: string) => void;
-  onReportAppError?: (kind: 'mic_permission' | 'notif_permission', msg?: string) => void;
+  weather: WeatherInfo;
+  settings: AppSettings;
+  speakingId: string | null;
+  isSpeakingWeather: boolean;
+  queueCount: number;
+  onSpeakNotification: (item: NotificationItem, repeatCount?: number, isTestRepeat?: boolean) => void;
+  onStopSpeaking: () => void;
+  onReadWeather: () => void;
+  onRefreshWeather: () => void;
+  onMarkAllRead: () => void;
+  onClearNotifications: () => void;
+  onSimulateIncomingNotification: (sample: {
+    packageName?: string;
+    appName?: string;
+    sender?: string;
+    title?: string;
+    body: string;
+  }) => void;
+  onShowToast: (msg: string) => void;
 }
 
-export const TabNotifications: React.FC<TabNotificationsProps> = ({
-  settings,
-  apps,
+export default function TabNotifications({
   notifications,
   weather,
-  onUpdateSettings,
-  onUpdateApps,
-  onReadNotification,
-  onAddTestNotification,
-  onTriggerRainAlert,
-  onSpeakText,
-  onReportAppError,
-}) => {
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [scanningApps, setScanningApps] = useState(false);
-  const [draftApps, setDraftApps] = useState<MonitoredApp[]>(apps);
-  const latestPermissionsRef = useRef(settings.permissions);
-  latestPermissionsRef.current = settings.permissions;
+  settings,
+  speakingId,
+  isSpeakingWeather,
+  queueCount,
+  onSpeakNotification,
+  onStopSpeaking,
+  onReadWeather,
+  onRefreshWeather,
+  onMarkAllRead,
+  onClearNotifications,
+  onSimulateIncomingNotification,
+  onShowToast,
+}: TabNotificationsProps) {
+  const [filterApp, setFilterApp] = useState<string>('all');
+  const [searchText, setSearchText] = useState<string>('');
+  const [testSampleText, setTestSampleText] = useState<string>(
+    'Zalo - Khách Trần Văn A chuyển khoản cọc 5.000.000đ đơn máy may trụ.'
+  );
 
-  const selectedApps = apps.filter((a) => a.installed && a.selected);
-  const selectedPackageSet = new Set(selectedApps.map((a) => a.packageName));
-  const visibleNotifications = notifications.filter((n) => selectedPackageSet.has(n.packageName));
-
-  const syncRealPermissionStatuses = useCallback(async () => {
-    const bridge = getBridge();
-    if (bridge?.getPermissionStatuses) {
-      try {
-        const real = await bridge.getPermissionStatuses();
-        onUpdateSettings({
-          permissions: {
-            ...latestPermissionsRef.current,
-            notifications: real.notifications,
-            microphone: real.microphone,
-            background247: real.background247,
-            batteryUnrestricted: real.batteryUnrestricted,
-            lockScreen: real.lockScreen,
-            overlay: real.overlay,
-            gps: real.gps,
-            installedApps: real.installedApps,
-            contactsAndSms: real.contactsAndSms,
-          },
-        });
-      } catch {
-        // Ignore bridge status read failure
-      }
-      return;
+  const appFilters = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of notifications) {
+      const key = n.appName || n.packageName || 'Khác';
+      if (!map.has(key)) map.set(key, key);
     }
+    return ['all', ...Array.from(map.keys())];
+  }, [notifications]);
 
-    if (typeof navigator !== 'undefined' && 'permissions' in navigator) {
-      try {
-        const [micPerm, geoPerm] = await Promise.all([
-          navigator.permissions.query({ name: 'microphone' as PermissionName }).catch(() => null),
-          navigator.permissions.query({ name: 'geolocation' as PermissionName }).catch(() => null),
-        ]);
-        const notifGranted =
-          typeof Notification !== 'undefined'
-            ? Notification.permission === 'granted'
-            : latestPermissionsRef.current.notifications;
-        const patch: Partial<AppSettings['permissions']> = {
-          notifications: notifGranted,
-        };
-        if (micPerm) patch.microphone = micPerm.state === 'granted';
-        if (geoPerm) patch.gps = geoPerm.state === 'granted';
-        onUpdateSettings({
-          permissions: {
-            ...latestPermissionsRef.current,
-            ...patch,
-          },
-        });
-      } catch {
-        // Ignore Permissions API errors
-      }
-    }
-  }, [onUpdateSettings]);
-
-  useEffect(() => {
-    void syncRealPermissionStatuses();
-    const onResume = () => {
-      if (document.visibilityState === 'visible') {
-        void syncRealPermissionStatuses();
-      }
-    };
-    window.addEventListener('focus', syncRealPermissionStatuses);
-    document.addEventListener('visibilitychange', onResume);
-    return () => {
-      window.removeEventListener('focus', syncRealPermissionStatuses);
-      document.removeEventListener('visibilitychange', onResume);
-    };
-  }, [syncRealPermissionStatuses]);
-
-  const handleRequestPermission = async (key: keyof AppSettings['permissions'], label: string) => {
-    const bridge = getBridge();
-    let grantedResult = !settings.permissions[key];
-
-    if (key === 'notifications') {
-      if (bridge) {
-        await bridge.requestPostNotificationsPermission?.().catch(() => {});
-        const res = await bridge.requestNotificationAccess();
-        grantedResult = Boolean(res?.granted);
-      } else if ('Notification' in window) {
-        if (Notification.permission === 'granted') {
-          grantedResult = !settings.permissions.notifications;
-        } else {
-          const perm = await Notification.requestPermission();
-          if (perm === 'denied') {
-            onReportAppError?.('notif_permission');
-            onUpdateSettings({
-              permissions: { ...settings.permissions, notifications: false },
-            });
-            return;
-          }
-          grantedResult = perm === 'granted';
-        }
-      }
-    } else if (key === 'microphone') {
-      if (bridge?.requestMicrophonePermission) {
-        await bridge.requestMicrophonePermission().catch(() => {});
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((t) => t.stop());
-        grantedResult = true;
-      } catch {
-        const nativeMic = await bridge?.isMicrophoneGranted?.().catch(() => ({ granted: false }));
-        if (!nativeMic?.granted) {
-          onReportAppError?.('mic_permission');
-          onUpdateSettings({
-            permissions: { ...settings.permissions, microphone: false },
-          });
-          return;
-        }
-        grantedResult = true;
-      }
-    } else if (key === 'gps') {
-      if (bridge?.requestLocationPermission) {
-        const locRes = await bridge.requestLocationPermission().catch(() => ({ granted: false }));
-        grantedResult = Boolean(locRes?.granted);
-      } else {
-        const nativePos = await nativeGetCurrentGps();
-        if (nativePos?.ok) {
-          grantedResult = true;
-        } else {
-          try {
-            await new Promise((resolve, reject) =>
-              navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 4500 })
-            );
-            grantedResult = true;
-          } catch (err: unknown) {
-            const code = (err as GeolocationPositionError | undefined)?.code;
-            grantedResult = code !== 1 ? true : false;
-          }
-        }
-      }
-    } else if (key === 'background247' && bridge) {
-      await bridge.startWakeWordService?.().catch(() => {});
-      await bridge.requestIgnoreBatteryOptimization();
-      const status = await bridge.isBatteryOptimizationIgnored?.().catch(() => ({ ignored: true }));
-      grantedResult = Boolean(status?.ignored);
-    } else if (key === 'lockScreen') {
-      if (bridge?.requestOverlayPermission) {
-        const res = await bridge.requestOverlayPermission().catch(() => ({ granted: false }));
-        grantedResult = Boolean(res?.granted);
-      }
-      onUpdateSettings({
-        lockScreenAssistantEnabled: grantedResult,
-        permissions: {
-          ...settings.permissions,
-          lockScreen: grantedResult,
-          overlay: grantedResult,
-        },
-      });
-      onSpeakText(
-        grantedResult
-          ? `Đã bật quyền ${label}`
-          : 'Anh cấp quyền Hiển thị trên ứng dụng khác trong Cài đặt Android nhé.'
-      );
-      return;
-    } else if (key === 'contactsAndSms' && bridge?.requestContactsAndSmsPermissions) {
-      const res = await bridge.requestContactsAndSmsPermissions().catch(() => ({ granted: false }));
-      grantedResult = Boolean(res?.granted);
-    } else if (key === 'installedApps' && bridge) {
-      await bridge.getInstalledApps().catch(() => {});
-      grantedResult = true;
-    }
-
-    onUpdateSettings({
-      permissions: {
-        ...settings.permissions,
-        [key]: grantedResult,
-      },
+  const filteredNotifications = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return notifications.filter((n) => {
+      const appLabel = n.appName || n.packageName || 'Khác';
+      if (filterApp !== 'all' && appLabel !== filterApp) return false;
+      if (!q) return true;
+      return `${n.appName || ''} ${n.sender || ''} ${n.title || ''} ${n.body || ''}`
+        .toLowerCase()
+        .includes(q);
     });
-    onSpeakText(grantedResult ? `Đã bật quyền ${label}` : `Đã tắt hoặc chưa cấp quyền ${label}`);
+  }, [filterApp, notifications, searchText]);
+
+  const handleTriggerTest10Times = () => {
+    const cleanBody =
+      testSampleText.trim() ||
+      'Thông báo kiểm tra hàng đợi đọc lặp 10 lần trên Vĩ Lương Business.';
+    const targetItem: NotificationItem =
+      filteredNotifications[0] || notifications[0] || {
+        id: `test_notif_${Date.now()}`,
+        packageName: 'com.zing.zalo',
+        appName: 'Zalo',
+        sender: 'Kiểm tra hàng đợi',
+        title: 'Test đọc lại 10 lần',
+        body: cleanBody,
+        timestamp: new Date().toISOString(),
+        read: false,
+        spokenCount: 0,
+      };
+
+    const itemToRepeat: NotificationItem = {
+      ...targetItem,
+      body: filteredNotifications[0] ? filteredNotifications[0].body : cleanBody,
+    };
+
+    onSpeakNotification(itemToRepeat, 10, true);
+    onShowToast('Đã đưa thông báo vào hàng đợi test đọc lặp 10 lần.');
   };
-
-  const handleOpenAppScanner = async () => {
-    setPickerOpen(true);
-    setScanningApps(true);
-    onSpeakText('Đang quét ứng dụng đã cài và ứng dụng hệ thống trên máy');
-
-    try {
-      const bridge = getBridge();
-      if (bridge) {
-        const res = await bridge.getInstalledApps();
-        if (res.apps && res.apps.length > 0) {
-          const prevSelected = new Set(apps.filter((a) => a.selected).map((a) => a.packageName));
-          setDraftApps(
-            res.apps.map((app) => ({
-              ...app,
-              selected: prevSelected.has(app.packageName),
-            }))
-          );
-          setScanningApps(false);
-          return;
-        }
-      }
-      setDraftApps(apps.filter((a) => a.installed));
-    } finally {
-      setScanningApps(false);
-    }
-  };
-
-  const toggleDraftApp = (pkg: string) => {
-    setDraftApps((prev) =>
-      prev.map((a) => (a.packageName === pkg ? { ...a, selected: !a.selected } : a))
-    );
-  };
-
-  const handleSaveApps = () => {
-    const draftMap = new Map(draftApps.map((a) => [a.packageName, a]));
-    const merged = apps.map((a) => draftMap.get(a.packageName) || a);
-    draftApps.forEach((d) => {
-      if (!merged.some((m) => m.packageName === d.packageName)) {
-        merged.push(d);
-      }
-    });
-    onUpdateApps(merged);
-    setPickerOpen(false);
-    onSpeakText('Đã lưu danh sách ứng dụng đọc thông báo');
-  };
-
-  const toggleHour = (hour: number) => {
-    const exists = settings.hourlyAnnouncementHours.includes(hour);
-    const next = exists
-      ? settings.hourlyAnnouncementHours.filter((h) => h !== hour)
-      : [...settings.hourlyAnnouncementHours, hour].sort((a, b) => a - b);
-    onUpdateSettings({ hourlyAnnouncementHours: next });
-  };
-
-  const permissionItems: Array<{
-    key: keyof AppSettings['permissions'];
-    label: string;
-    desc: string;
-    icon: Icon3DName;
-  }> = [
-    { key: 'notifications', label: 'Đọc Thông Báo', desc: 'Zalo & Ngân hàng', icon: 'notifications' },
-    { key: 'microphone', label: 'Micro', desc: 'Nghe lệnh "Ok trợ lý"', icon: 'mic' },
-    { key: 'background247', label: 'Chạy nền 24/7', desc: 'Giữ dịch vụ không tắt', icon: 'battery' },
-    { key: 'lockScreen', label: 'Màn hình khóa', desc: 'Đọc khi tắt màn hình', icon: 'shield' },
-    { key: 'gps', label: 'Vị trí GPS', desc: 'Thời tiết chính xác', icon: 'address' },
-    { key: 'installedApps', label: 'Ứng dụng đã cài', desc: 'Quét app thật trên máy', icon: 'scan' },
-    { key: 'contactsAndSms', label: 'Danh bạ & SMS', desc: 'Gọi điện & nhắn tin', icon: 'phone' },
-  ];
 
   return (
-    <div className="space-y-6">
-      {/* Liquid Glass Permissions Panel with 3D Toggles */}
-      <div className="app-card p-5 space-y-4">
-        <div className="flex items-center gap-3.5">
-          <Icon3D name="shield" size={48} />
+    <div className="space-y-4">
+      {/* 1. Khối đọc thông báo thời tiết hiện tại (Lỗi #4 & #13) */}
+      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-lg font-extrabold">Quyền hệ thống & Đọc thông báo ROM Trung Quốc</h2>
-            <p className="text-xs app-text-muted mt-0.5">
-              Cấp đủ quyền để đọc tin Zalo, ngân hàng chuyển khoản và giữ trợ lý chạy nền 24/7.
+            <h2 className="text-sm font-bold text-sky-300">Thông báo thời tiết & Đọc thành tiếng</h2>
+            <p className="text-xs text-slate-400">
+              {weather.location || 'Bình Trị Đông, TP. Hồ Chí Minh'} •{' '}
+              <strong className="text-amber-300">{weather.temperatureC ?? 31}°C</strong> •{' '}
+              {weather.condition || 'Nắng nhẹ'}
             </p>
           </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {permissionItems.map((perm) => {
-            const active = settings.permissions[perm.key];
-            return (
-              <div
-                key={perm.key}
-                className="app-card-muted p-3.5 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <Icon3D name={perm.icon} size={36} />
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold truncate">{perm.label}</p>
-                    <p className="text-[11px] app-text-muted truncate">{perm.desc}</p>
-                  </div>
-                </div>
-                <LiquidToggle
-                  checked={Boolean(active)}
-                  onChange={() => handleRequestPermission(perm.key, perm.label)}
-                  ariaLabel={perm.label}
-                />
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Monitored Apps + Live Reader Queue */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <div className="app-card p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <Icon3D name="scan" size={36} />
-              <h3 className="text-base font-extrabold">App đang đọc ({selectedApps.length})</h3>
-            </div>
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={handleOpenAppScanner}
-              className="btn-glass-3d min-h-[40px] px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={onRefreshWeather}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
             >
-              <Icon3D name="add" size={28} />
-              <span>Quét app</span>
+              Cập nhật thời tiết
+            </button>
+            <button
+              type="button"
+              onClick={onReadWeather}
+              className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold"
+            >
+              {isSpeakingWeather ? 'Đang đọc thời tiết...' : 'Đọc thời tiết'}
             </button>
           </div>
+        </div>
 
-          <p className="text-xs app-text-muted">
-            Chỉ hiển thị các ứng dụng anh đã tích chọn. App không có trên máy tự ẩn.
-          </p>
+        <p className="text-xs text-slate-300 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5">
+          Độ ẩm: {weather.humidity ?? 72}% • Gió: {weather.windKmh ?? 10} km/h —{' '}
+          {weather.advice || 'Thời tiết thuận lợi cho công việc giao hàng.'}
+        </p>
+      </section>
 
-          <div className="space-y-2.5">
-            {selectedApps.map((app) => (
-              <div
-                key={app.packageName}
-                className="app-card-muted px-3.5 py-2.5 flex items-center justify-between gap-2"
+      {/* 2. Hàng đợi lặp đọc thông báo + Test đọc lại 10 lần + Log thông báo (Lỗi #1 & #13) */}
+      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-sky-300">
+              Hàng đợi đọc & Log thông báo ({notifications.length})
+            </h2>
+            <p className="text-xs text-slate-400">
+              Đang chờ trong hàng đợi: <strong>{queueCount}</strong> • Chế độ lặp mặc định:{' '}
+              <strong>
+                {settings.repeatNotifications ? `${settings.repeatCount || 2} lần` : '1 lần'}
+              </strong>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {(speakingId || queueCount > 0 || isSpeakingWeather) && (
+              <button
+                type="button"
+                onClick={onStopSpeaking}
+                className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Icon3D
-                    name={app.category === 'bank' ? 'bank' : app.packageName.includes('zalo') ? 'zalo' : 'notifications'}
-                    size={28}
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold truncate">{app.name}</p>
-                    <p className="text-[11px] font-mono app-text-muted truncate">{app.packageName}</p>
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-300 shrink-0">
-                  Đang đọc
-                </span>
-              </div>
+                Dừng đọc
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleTriggerTest10Times}
+              className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
+            >
+              Test đọc lại 10 lần
+            </button>
+          </div>
+        </div>
+
+        {/* Mô phỏng / đẩy nhanh thông báo mẫu vào hàng đợi */}
+        <div className="flex flex-col sm:flex-row gap-2 bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+          <input
+            type="text"
+            value={testSampleText}
+            onChange={(e) => setTestSampleText(e.target.value)}
+            placeholder="Nội dung thông báo mẫu để test đọc lặp..."
+            className="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-100"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              onSimulateIncomingNotification({
+                packageName: 'com.zing.zalo',
+                appName: 'Zalo',
+                sender: 'Thông báo mẫu',
+                title: 'Tin nhắn Zalo mới',
+                body:
+                  testSampleText.trim() ||
+                  'Khách hàng vừa nhắn hỏi mua máy xén da và máy trụ.',
+              })
+            }
+            className="px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-semibold shrink-0"
+          >
+            Đẩy vào hàng đợi đọc
+          </button>
+        </div>
+
+        {/* Bộ lọc & tìm kiếm log */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {appFilters.map((appKey) => (
+              <button
+                key={appKey}
+                type="button"
+                onClick={() => setFilterApp(appKey)}
+                className={`px-2.5 py-1 rounded-xl text-xs font-semibold shrink-0 ${
+                  filterApp === appKey
+                    ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
+                    : 'bg-slate-950 text-slate-400 border border-slate-800'
+                }`}
+              >
+                {appKey === 'all' ? 'Tất cả app' : appKey}
+              </button>
             ))}
           </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Tìm trong log thông báo..."
+              className="rounded-xl bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-slate-100 flex-1"
+            />
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              className="px-2.5 py-1 rounded-xl bg-slate-800 text-slate-200 text-xs shrink-0"
+            >
+              Đã đọc hết
+            </button>
+            <button
+              type="button"
+              onClick={onClearNotifications}
+              className="px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-300 text-xs shrink-0"
+            >
+              Xóa log
+            </button>
+          </div>
         </div>
 
-        {/* Live Notifications Reader */}
-        <div className="lg:col-span-2 app-card p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <Icon3D name="speaker" size={36} />
-              <div>
-                <h3 className="text-base font-extrabold">Thông báo đến & Đọc thành tiếng</h3>
-                <p className="text-xs app-text-muted">
-                  Tự đọc tin nhắn Zalo (VD: Mẹ nhắn), tin ngân hàng chuyển khoản đến.
-                </p>
-              </div>
+        {/* Danh sách log thông báo + nút Đọc thành tiếng (Lỗi #13) */}
+        <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+          {filteredNotifications.length === 0 ? (
+            <div className="text-center text-xs text-slate-400 py-8 rounded-xl bg-slate-950 border border-slate-800">
+              Chưa có thông báo nào trong log.
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const sample: NotificationItem = {
-                    id: `notif-${Date.now()}`,
-                    packageName: 'com.zing.zalo',
-                    appName: 'Zalo',
-                    sender: 'Anh Sơn Bình Tân',
-                    message: 'Anh ơi em cọc 500k mua máy lăn keo nhé.',
-                    timestamp: new Date().toISOString(),
-                    readAloud: false,
-                  };
-                  onAddTestNotification(sample);
-                }}
-                className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Icon3D name="zalo" size={28} />
-                <span>Thử Zalo cọc</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const sample: NotificationItem = {
-                    id: `notif-${Date.now()}`,
-                    packageName: 'com.VCB',
-                    appName: 'VCB Digibank (Vietcombank)',
-                    sender: 'Biến động số dư',
-                    message: 'TK 1028889999 +1.000.000 lúc 10:30 - NGUYEN VAN SON chuyen khoan coc may chat.',
-                    timestamp: new Date().toISOString(),
-                    readAloud: false,
-                  };
-                  onAddTestNotification(sample);
-                }}
-                className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Icon3D name="bank" size={28} />
-                <span>Thử Ngân hàng CK</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2.5">
-            {visibleNotifications.length === 0 ? (
-              <p className="text-sm app-text-muted py-6 text-center">
-                Chưa có thông báo mới từ các ứng dụng đã chọn.
-              </p>
-            ) : (
-              visibleNotifications.map((item) => (
+          ) : (
+            filteredNotifications.map((item) => {
+              const isCurrentSpeaking = speakingId === item.id;
+              return (
                 <div
                   key={item.id}
-                  className="app-card-muted p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className={`rounded-xl border p-3 space-y-1.5 ${
+                    isCurrentSpeaking
+                      ? 'bg-sky-950/35 border-sky-400/60'
+                      : item.read
+                        ? 'bg-slate-950/80 border-slate-800'
+                        : 'bg-slate-950 border-amber-400/35'
+                  }`}
                 >
-                  <div className="min-w-0">
-                    <div className="text-xs app-text-muted flex items-center gap-2">
-                      <span className="font-bold">{item.appName}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {new Date(item.timestamp).toLocaleTimeString('vi-VN', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-500/20 text-sky-300">
+                          {item.appName || 'Thông báo'}
+                        </span>
+                        <span className="text-xs font-bold text-slate-100 truncate">
+                          {item.sender || item.title || 'Tin nhắn'}
+                        </span>
+                        {!item.read && (
+                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300">
+                            Mới
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {formatDateTimeVi(item.timestamp)}
+                        {typeof item.spokenCount === 'number' && item.spokenCount > 0
+                          ? ` • Đã đọc ${item.spokenCount} lần`
+                          : ''}
+                      </p>
                     </div>
-                    <p className="text-sm font-extrabold mt-0.5">{item.sender}</p>
-                    <p className="text-sm mt-0.5">{item.message}</p>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onSpeakNotification(item, 1, false)}
+                        className="px-2.5 py-1 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold"
+                      >
+                        {isCurrentSpeaking ? 'Đang đọc...' : 'Đọc thành tiếng'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSpeakNotification(item, 10, true)}
+                        className="px-2 py-1 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-semibold"
+                      >
+                        Đọc 10 lần
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onReadNotification(item)}
-                    className="btn-glass-3d min-h-[42px] px-3.5 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
-                  >
-                    <Icon3D name="speaker" size={28} />
-                    <span>Đọc thành tiếng</span>
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
 
-      {/* 24h Hourly Clock + Weather Alert Settings */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="app-card p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <Icon3D name="clock" size={48} />
-              <div>
-                <h3 className="text-base font-extrabold">Đọc Giờ 24h tự động</h3>
-                <p className="text-xs app-text-muted">Tích giờ nào thì đúng giờ đó trợ lý sẽ đọc thành tiếng.</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const now = new Date();
-                onSpeakText(`Bây giờ là ${now.getHours()} giờ ${now.getMinutes()} phút`);
-              }}
-              className="btn-glass-secondary min-h-[40px] px-3 text-xs font-bold cursor-pointer whitespace-nowrap"
-            >
-              Đọc thử giờ
-            </button>
-          </div>
-
-          <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
-            {Array.from({ length: 24 }, (_, h) => {
-              const checked = settings.hourlyAnnouncementHours.includes(h);
-              return (
-                <div key={h} className="app-card-muted p-2 flex items-center justify-center">
-                  <LiquidCheckbox
-                    checked={checked}
-                    onChange={() => toggleHour(h)}
-                    label={`${String(h).padStart(2, '0')}h`}
-                  />
+                  <p className="text-xs text-slate-200 leading-relaxed break-words">
+                    {item.body}
+                  </p>
                 </div>
               );
-            })}
-          </div>
+            })
+          )}
         </div>
-
-        <div className="app-card p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <Icon3D name="weather" size={48} />
-              <div>
-                <h3 className="text-base font-extrabold">Cảnh báo thời tiết & Mưa to</h3>
-                <p className="text-xs app-text-muted">
-                  Hiện bong bóng nổi ngoài app + nói cảnh báo trước khi mưa 1 tiếng.
-                </p>
-              </div>
-            </div>
-            <LiquidToggle
-              checked={settings.weatherAlertEnabled}
-              onChange={() => onUpdateSettings({ weatherAlertEnabled: !settings.weatherAlertEnabled })}
-              ariaLabel="Cảnh báo thời tiết"
-            />
-          </div>
-
-          <div className="app-card-muted p-4 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs font-bold">Chu kỳ lặp lại cảnh báo mưa:</span>
-            <div className="flex items-center gap-4">
-              <LiquidCheckbox
-                checked={settings.weatherRepeatMinutes === 15}
-                onChange={() => onUpdateSettings({ weatherRepeatMinutes: 15 })}
-                label="15 phút"
-              />
-              <LiquidCheckbox
-                checked={settings.weatherRepeatMinutes === 30}
-                onChange={() => onUpdateSettings({ weatherRepeatMinutes: 30 })}
-                label="30 phút"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-xs app-text-muted font-semibold">
-              {weather ? `${weather.city}: ${weather.tempC}°C · ${weather.condition}` : 'Sẵn sàng kiểm tra thời tiết GPS.'}
-            </p>
-            <button
-              type="button"
-              onClick={onTriggerRainAlert}
-              className="btn-glass-3d min-h-[42px] px-4 text-xs font-bold cursor-pointer whitespace-nowrap"
-            >
-              Thử cảnh báo mưa
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* App Scanner Modal with 3D Glass Checkboxes */}
-      {pickerOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="app-card max-w-lg w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <Icon3D name="scan" size={36} />
-                <h3 className="font-extrabold text-base">Quét app thật trên máy + app hệ thống</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPickerOpen(false)}
-                className="btn-glass-secondary px-3 py-1.5 text-xs font-bold cursor-pointer"
-              >
-                Đóng
-              </button>
-            </div>
-
-            <p className="text-xs app-text-muted">
-              Chỉ hiển thị các app đang cài đặt trên thiết bị. Tích chọn những app muốn đọc thành tiếng rồi bấm Lưu.
-            </p>
-
-            {scanningApps ? (
-              <div className="py-10 text-center text-sm font-bold">
-                Đang quét PackageManager trên thiết bị...
-              </div>
-            ) : (
-              <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
-                {draftApps
-                  .filter((a) => a.installed)
-                  .map((app) => (
-                    <div key={app.packageName} className="app-card-muted p-3">
-                      <LiquidCheckbox
-                        checked={app.selected}
-                        onChange={() => toggleDraftApp(app.packageName)}
-                        label={`${app.name}${app.isSystem ? ' (Hệ thống)' : ''}`}
-                        sublabel={app.packageName}
-                      />
-                    </div>
-                  ))}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPickerOpen(false)}
-                className="btn-glass-secondary min-h-[42px] px-4 text-xs font-bold cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveApps}
-                className="btn-glass-3d min-h-[42px] px-5 text-xs font-bold cursor-pointer"
-              >
-                Lưu danh sách
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </section>
     </div>
   );
-};
+}
