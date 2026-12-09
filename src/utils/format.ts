@@ -1,197 +1,271 @@
-/**
- * Formats an integer amount into Vietnamese currency, e.g.:
- * 500000 -> "500.000 ₫"
- * 5000000 -> "5.000.000 ₫"
- */
+
+}
+
+import { Order, RemainingMethod } from '../types/app';
+
 export function formatVND(amount: number): string {
-  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
-  return `${safe.toLocaleString('vi-VN')} ₫`;
+  const num = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `${num.toLocaleString('vi-VN')} đ`;
 }
 
-/**
- * Formats raw numeric string for live input display without trailing currency symbol, e.g.
- * "5000000" -> "5.000.000"
- */
-export function formatMoneyInput(raw: string | number): string {
-  const digits = String(raw).replace(/[^\d]/g, '');
-  if (!digits) return '';
-  const num = parseInt(digits, 10);
-  if (!Number.isFinite(num)) return '';
-  return num.toLocaleString('vi-VN');
-}
-
-/**
- * Parses formatted money string back to integer VND:
- * "5.000.000 đ" -> 5000000
- */
-export function parseMoneyInput(formatted: string): number {
-  const digits = formatted.replace(/[^\d]/g, '');
-  if (!digits) return 0;
-  const parsed = parseInt(digits, 10);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-export function normalizeVNPhone(phone: string): string {
-  const digits = phone.replace(/[^\d+]/g, '');
-  if (digits.startsWith('+84')) {
-    return '0' + digits.slice(3);
+export function formatCurrencyCompact(amount: number): string {
+  const num = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    return `${sign}${(abs / 1_000_000_000).toFixed(2).replace('.', ',')} tỷ`;
   }
-  if (digits.startsWith('84') && digits.length >= 10) {
-    return '0' + digits.slice(2);
+  if (abs >= 1_000_000) {
+    return `${sign}${(abs / 1_000_000).toFixed(1).replace('.', ',')} tr`;
   }
-  return digits;
+  if (abs >= 1_000) {
+    return `${sign}${Math.round(abs / 1_000)}k`;
+  }
+  return `${num.toLocaleString('vi-VN')} đ`;
 }
 
-export function getZaloUrl(phone: string): string {
-  const clean = normalizeVNPhone(phone).replace(/[^\d]/g, '');
-  return `https://zalo.me/${clean}`;
-}
+export function normalizeVietnamesePhone(raw: string): string {
+  if (!raw) return '';
+  let cleaned = String(raw).replace(/[^\d+]/g, '');
 
-export function getGoogleMapsUrl(address: string): string {
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
-}
-
-export function getGoogleCalendarWarrantyUrl(params: {
-  customerName: string;
-  phone: string;
-  productName: string;
-  deliveryDate: string;
-  orderCode: string;
-  warranty?: string;
-}): string {
-  const baseDate = params.deliveryDate
-    ? new Date(
-        /^\d{4}-\d{2}-\d{2}$/.test(params.deliveryDate)
-          ? `${params.deliveryDate}T08:30:00`
-          : params.deliveryDate
-      )
-    : new Date();
-  const safeBase = Number.isNaN(baseDate.getTime()) ? new Date() : baseDate;
-  const reminderDate = new Date(safeBase);
-
-  const w = (params.warranty || '').trim().toLowerCase();
-  const ddmmyyyy = w.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-  const yyyymmdd = w.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-  const yearMatch = w.match(/(\d+)\s*năm/);
-  const monthMatch = w.match(/(\d+)\s*tháng/);
-  const dayMatch = w.match(/(\d+)\s*ngày/);
-
-  if (yyyymmdd) {
-    reminderDate.setFullYear(Number(yyyymmdd[1]), Number(yyyymmdd[2]) - 1, Number(yyyymmdd[3]));
-  } else if (ddmmyyyy) {
-    reminderDate.setFullYear(Number(ddmmyyyy[3]), Number(ddmmyyyy[2]) - 1, Number(ddmmyyyy[1]));
-  } else if (yearMatch) {
-    reminderDate.setFullYear(reminderDate.getFullYear() + Number(yearMatch[1]));
-  } else if (monthMatch) {
-    reminderDate.setMonth(reminderDate.getMonth() + Number(monthMatch[1]));
-  } else if (dayMatch) {
-    reminderDate.setDate(reminderDate.getDate() + Number(dayMatch[1]));
-  } else if (w) {
-    reminderDate.setMonth(reminderDate.getMonth() + 12);
+  if (cleaned.startsWith('0084')) {
+    cleaned = '0' + cleaned.slice(4);
+  } else if (cleaned.startsWith('+84')) {
+    cleaned = '0' + cleaned.slice(3);
+  } else if (cleaned.startsWith('84') && cleaned.length >= 10 && cleaned.length <= 12) {
+    const candidate = '0' + cleaned.slice(2);
+    if (/^0\d{8,10}$/.test(candidate)) {
+      cleaned = candidate;
+    }
   }
 
-  const y = reminderDate.getFullYear();
-  const m = String(reminderDate.getMonth() + 1).padStart(2, '0');
-  const d = String(reminderDate.getDate()).padStart(2, '0');
-  const dateStr = `${y}${m}${d}`;
-  const title = w
-    ? `Bảo hành - ${params.customerName} (${params.productName})`
-    : `Giao máy - ${params.customerName} (${params.productName})`;
-  const details = `Đơn: #${params.orderCode}\nKhách hàng: ${params.customerName}\nSĐT/Zalo: ${params.phone}\nSản phẩm: ${params.productName}${params.warranty ? `\nBảo hành: ${params.warranty}` : ''}\nNhắc tự động từ VĨ LƯƠNG BUSINESS.`;
-  return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(title)}&dates=${dateStr}/${dateStr}&details=${encodeURIComponent(details)}`;
+  cleaned = cleaned.replace(/\+/g, '');
+  return cleaned;
 }
 
-export function downloadIcsWarranty(params: {
-  customerName: string;
-  phone: string;
-  productName: string;
-  deliveryDate: string;
-  orderCode: string;
-}) {
-  const start = params.deliveryDate ? new Date(params.deliveryDate) : new Date();
-  const reminderDate = new Date(start.getTime() + 30 * 24 * 60 * 60 * 1000);
-  const y = reminderDate.getFullYear();
-  const m = String(reminderDate.getMonth() + 1).padStart(2, '0');
-  const d = String(reminderDate.getDate()).padStart(2, '0');
-  const dt = `${y}${m}${d}T090000`;
-  const ics = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//ViLuongBusiness//Warranty//VI',
-    'BEGIN:VEVENT',
-    `UID:${params.orderCode}@viluong.business`,
-    `DTSTAMP:${dt}Z`,
-    `DTSTART:${dt}`,
-    `DTEND:${y}${m}${d}T093000`,
-    `SUMMARY:Bảo hành ${params.productName} - ${params.customerName}`,
-    `DESCRIPTION:SĐT/Zalo: ${params.phone} - Mã đơn: ${params.orderCode}`,
-    'BEGIN:VALARM',
-    'TRIGGER:-PT15M',
-    'ACTION:DISPLAY',
-    'DESCRIPTION:Nhắc chăm sóc bảo hành khách hàng',
-    'END:VALARM',
-    'END:VEVENT',
-    'END:VCALENDAR',
-  ].join('\r\n');
-
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `bao-hanh-${params.orderCode}.ics`;
-  a.click();
-  URL.revokeObjectURL(url);
+export function formatVietnamesePhoneDisplay(raw: string): string {
+  const norm = normalizeVietnamesePhone(raw);
+  if (!norm) return '';
+  if (norm.length === 10) {
+    return `${norm.slice(0, 4)} ${norm.slice(4, 7)} ${norm.slice(7)}`;
+  }
+  if (norm.length === 11) {
+    return `${norm.slice(0, 4)} ${norm.slice(4, 7)} ${norm.slice(7)}`;
+  }
+  return norm;
 }
 
-export function compressImageFileToDataUrl(
-  file: File,
-  maxDimension = 960,
-  quality = 0.82
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Không đọc được tệp ảnh'));
-    reader.onload = () => {
-      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!rawDataUrl) {
-        reject(new Error('Tệp ảnh rỗng'));
-        return;
-      }
+export function extractVietnamesePhonesFromText(text: string): string[] {
+  if (!text) return [];
+  const matches: string[] = [];
+  const regex = /(?:\+84|0084|84|0)[\s.-]?\d[\d\s.-]{7,13}/g;
+  const found = text.match(regex) || [];
 
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const w = img.naturalWidth || img.width;
-          const h = img.naturalHeight || img.height;
-          if (!w || !h) {
-            resolve(rawDataUrl);
-            return;
-          }
-          const scale = Math.min(1, maxDimension / Math.max(w, h));
-          const targetW = Math.max(1, Math.round(w * scale));
-          const targetH = Math.max(1, Math.round(h * scale));
-
-          const canvas = document.createElement('canvas');
-          canvas.width = targetW;
-          canvas.height = targetH;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(rawDataUrl);
-            return;
-          }
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-          const compressed = canvas.toDataURL('image/jpeg', quality);
-          resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
-        } catch {
-          resolve(rawDataUrl);
-        }
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
+  for (const item of found) {
+    const normalized = normalizeVietnamesePhone(item);
+    if (/^0(?:3|5|7|8|9|2)\d{7,9}$/.test(normalized) && !matches.includes(normalized)) {
+      matches.push(normalized);
+    }
+  }
+  return matches;
 }
 
+export function isValidVietnamesePhone(raw: string): boolean {
+  const normalized = normalizeVietnamesePhone(raw);
+  return /^0(?:3|5|7|8|9|2)\d{7,9}$/.test(normalized);
+}
+
+export function buildZaloDeepLink(phoneOrId: string, prefillText?: string): string {
+  const normalized = normalizeVietnamesePhone(phoneOrId);
+  const target = normalized || (phoneOrId || '').trim();
+  const encodedText = prefillText ? `?text=${encodeURIComponent(prefillText)}` : '';
+  if (!target) return `https://zalo.me${encodedText}`;
+  return `https://zalo.me/${encodeURIComponent(target)}${encodedText}`;
+}
+
+export function parseNumberInput(val: string | number): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
+  }
+  if (!val) return 0;
+  const rawStr = String(val).trim().toLowerCase();
+  if (!rawStr) return 0;
+
+  // Hỗ trợ viết tắt kiểu 15tr, 2.5tr, 500k, 1t2, 2ty
+  const tyMatch = rawStr.match(/^(\d+(?:[.,]\d+)?)\s*(?:tỷ|ty|b)\b/);
+  if (tyMatch) {
+    const n = parseFloat(tyMatch[1].replace(',', '.'));
+    return Number.isFinite(n) ? Math.round(n * 1_000_000_000) : 0;
+  }
+
+  const trMatch = rawStr.match(/^(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr|m)\b/);
+  if (trMatch) {
+    const n = parseFloat(trMatch[1].replace(',', '.'));
+    return Number.isFinite(n) ? Math.round(n * 1_000_000) : 0;
+  }
+
+  const kMatch = rawStr.match(/^(\d+(?:[.,]\d+)?)\s*(?:nghìn|nghin|k)\b/);
+  if (kMatch) {
+    const n = parseFloat(kMatch[1].replace(',', '.'));
+    return Number.isFinite(n) ? Math.round(n * 1_000) : 0;
+  }
+
+  const digitsOnly = rawStr.replace(/[^\d]/g, '');
+  if (!digitsOnly) return 0;
+  const parsed = Number(digitsOnly);
+  return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0;
+}
+
+export function formatDateVi(isoOrDate: string | Date): string {
+  try {
+    const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+    if (Number.isNaN(d.getTime())) return String(isoOrDate || '');
+    return d.toLocaleDateString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    return String(isoOrDate || '');
+  }
+}
+
+export function formatDateTimeVi(isoOrDate: string | Date): string {
+  try {
+    const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+    if (Number.isNaN(d.getTime())) return String(isoOrDate || '');
+    return d.toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return String(isoOrDate || '');
+  }
+}
+
+export function formatTimeOnlyVi(isoOrDate: string | Date): string {
+  try {
+    const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+    if (Number.isNaN(d.getTime())) return String(isoOrDate || '');
+    return d.toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return String(isoOrDate || '');
+  }
+}
+
+export function toDateInputValue(isoOrDate?: string | Date): string {
+  try {
+    const d = isoOrDate ? (isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate)) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  } catch {
+    return '';
+  }
+}
+
+export function formatDDMMYYYY(dateInput: Date = new Date()): string {
+  const dd = String(dateInput.getDate()).padStart(2, '0');
+  const mm = String(dateInput.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(dateInput.getFullYear());
+  return `${dd}${mm}${yyyy}`;
+}
+
+export function formatYYYYMMDD(dateInput: Date = new Date()): string {
+  const dd = String(dateInput.getDate()).padStart(2, '0');
+  const mm = String(dateInput.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(dateInput.getFullYear());
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function generateOrderCode(existingOrders: Order[] = []): string {
+  const now = new Date();
+  const prefix = `VL${String(now.getFullYear()).slice(-2)}${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}${String(now.getDate()).padStart(2, '0')}`;
+
+  const matchingCount = existingOrders.filter((o) =>
+    (o.orderCode || '').startsWith(prefix)
+  ).length;
+  const seq = String(matchingCount + 1).padStart(2, '0');
+  return `${prefix}-${seq}`;
+}
+
+export function computeOrderRemaining(
+  totalPrice: number,
+  depositAmount: number,
+  shippingFee: number = 0
+): number {
+  const total = Math.max(0, Math.round(totalPrice || 0));
+  const deposit = Math.max(0, Math.round(depositAmount || 0));
+  const ship = Math.max(0, Math.round(shippingFee || 0));
+  return Math.max(0, total + ship - deposit);
+}
+
+export function computeOrderStatus(
+  totalPrice: number,
+  depositAmount: number,
+  shippingFee: number = 0
+): 'paid' | 'partial' | 'pending' {
+  const remaining = computeOrderRemaining(totalPrice, depositAmount, shippingFee);
+  if (remaining <= 0 && (totalPrice > 0 || depositAmount > 0)) {
+    return 'paid';
+  }
+  if (depositAmount > 0) {
+    return 'partial';
+  }
+  return 'pending';
+}
+
+export function formatRemainingMethodLabel(method: RemainingMethod | string): string {
+  switch (method) {
+    case 'cash':
+      return 'Tiền mặt';
+    case 'transfer':
+      return 'Chuyển khoản';
+    case 'cod':
+      return 'Thu hộ (COD)';
+    default:
+      return String(method || 'Tiền mặt');
+  }
+}
+
+export function formatOrderStatusLabel(status: Order['status']): {
+  label: string;
+  tone: 'success' | 'warning' | 'neutral';
+} {
+  switch (status) {
+    case 'paid':
+      return { label: 'Đã thanh toán đủ', tone: 'success' };
+    case 'partial':
+      return { label: 'Đã cọc / Còn nợ', tone: 'warning' };
+    case 'pending':
+    default:
+      return { label: 'Chờ thanh toán', tone: 'neutral' };
+  }
+}
+
+export function removeVietnameseDiacritics(str: string): string {
+  if (!str) return '';
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+export function sanitizeFileName(rawName: string, fallback: string = 'file'): string {
+  const clean = removeVietnameseDiacritics(rawName || '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean || fallback;
+}
